@@ -370,6 +370,8 @@ class IngredientExtractor:
             "raw": item,
             "ingredient_id": candidate.get("ingredient_id"),
             "name": candidate.get("name"),
+            "normalized_name": candidate.get("normalized_name"),
+            "source": candidate.get("source"),
             "category": candidate.get("category"),
             "media_url": candidate.get("media_url"),
             "price": candidate.get("price"),

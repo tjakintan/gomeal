@@ -152,8 +152,8 @@ class ImageAnalysis():
         )
 
         print(
-            f"[ImageAgent] "
-            f"Finding similar posts"
+            "[ImageAgent] "
+            "Finding similar posts"
         )
 
         similar_post_ids = (
@@ -927,6 +927,7 @@ class ImageAnalysis():
                     "id": index,
                     "label": label,
                     "box": box,
+                    "score": round(float(score), 3),
                     "frameWidth": frame_width,
                     "frameHeight": frame_height,
                     "ingredient": ingredient,

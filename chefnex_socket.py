@@ -1,5 +1,4 @@
-import base64
-import io
+import random
 import uuid
 import os
 
@@ -9,10 +8,13 @@ import socketio
 import asyncio
 
 from cachetools import TTLCache
+from pydantic import ValidationError
 
 from agents.image import ImageAnalysis
 from deps.auth import decode_token
-from routes.feedback import save_feedback
+from routes.feedback import save_feedback, set_image_key
+from schemas import ImageFeedbackRequest
+from services.storage import upload_frame
 
 # Bump this whenever the model, prompt, or any threshold changes.
 # It's stored with every rating so you know which pipeline produced it.
@@ -32,10 +34,28 @@ _image_in_flight: dict[str, bool] = {}
 # TTL keeps memory bounded; frames nobody rates just expire.
 _recent_frames: TTLCache = TTLCache(maxsize=200, ttl=900)
 
+# Every 👎 frame is kept in S3 for review, and this share of the 👍 ones for comparison.
+UPLOAD_SHARE_OF_GOOD_FRAMES = 0.1
+
+# Uploads still running. asyncio only keeps weak references to tasks.
+_uploads: set[asyncio.Task] = set()
+
 # Loaded once at import time — ImageAgent.__init__ pulls in both the
 # VLM and the box detector, which is far too expensive to redo per
 # connection or per frame.
 _image_agent = ImageAnalysis()
+
+
+async def _store_frame(feedback_id: int, frame_id: str, frame: dict) -> None:
+    """Runs after the user got their answer, so a slow or failing S3 never affects them."""
+    try:
+        if "image_key" not in frame:  # another item of this frame may have been rated already
+            frame["image_key"] = await asyncio.to_thread(
+                upload_frame, frame_id, frame["image"], frame["width"], frame["height"],
+                frame["pixel_format"])
+        await asyncio.to_thread(set_image_key, feedback_id, frame["image_key"])
+    except Exception as exc:
+        print(f"[chefNex_socket] frame_upload_error id={feedback_id}: {type(exc).__name__}: {exc}")
 
 
 def _chefNex_sockets(sio: socketio.AsyncServer):
@@ -145,19 +165,18 @@ def _chefNex_sockets(sio: socketio.AsyncServer):
         if not user:
             return {"error": "unauthorized_access"}
 
-        frame = _recent_frames.get(data.get("frame_id"))
+        try:
+            vote = ImageFeedbackRequest.model_validate(data)
+        except ValidationError as exc:
+            fields = {error["loc"][0] for error in exc.errors() if error["loc"]}
+            return {"error": "bad_rating" if "rating" in fields else "bad_feedback"}
+
+        frame = _recent_frames.get(vote.frame_id)
         if not frame or frame["sub"] != user.get("sub"):
             return {"error": "frame_expired"}
 
-        try:
-            rating = int(data.get("rating", 0))
-        except (TypeError, ValueError):
-            return {"error": "bad_rating"}
-        if rating not in (-1, 1):
-            return {"error": "bad_rating"}
-
         item = next(
-            (i for i in frame["items"] if i["id"] == data.get("item_id")),
+            (i for i in frame["items"] if i["id"] == vote.item_id),
             None,
         )
 
@@ -165,10 +184,10 @@ def _chefNex_sockets(sio: socketio.AsyncServer):
             fb_id = await asyncio.to_thread(
                 save_feedback,
                 user_sub=user["sub"],
-                frame_id=data["frame_id"],
+                frame_id=vote.frame_id,
                 item=item,
-                rating=rating,
-                reason=data.get("reason"),
+                rating=vote.rating,
+                reason=vote.reason,
                 pipeline_version=PIPELINE_VERSION,
                 trace=frame.get("trace"),
             )
@@ -176,7 +195,9 @@ def _chefNex_sockets(sio: socketio.AsyncServer):
             print(f"[chefNex_socket] feedback_error sid={sid}: {type(exc).__name__}: {exc}")
             return {"error": "feedback_failed"}
 
-        # TODO: for 👎 (always) and sampled 👍, upload frame["image"] to S3,
-        # then: await asyncio.to_thread(set_image_key, fb_id, key)
+        if vote.rating == -1 or random.random() < UPLOAD_SHARE_OF_GOOD_FRAMES:
+            task = asyncio.create_task(_store_frame(fb_id, vote.frame_id, frame))
+            _uploads.add(task)
+            task.add_done_callback(_uploads.discard)
 
         return {"ok": True, "id": fb_id}

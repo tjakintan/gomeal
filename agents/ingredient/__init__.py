@@ -10,8 +10,13 @@ from agents.ingredient.expander import (
     IngredientExpander,
 )
 
+from agents.ingredient.generate import (
+    IngredientGenerator,
+)
+
 __all__ = [
     "IngredientImageDetector",
     "IngredientExtractor",
     "IngredientExpander",
+    "IngredientGenerator",
 ]

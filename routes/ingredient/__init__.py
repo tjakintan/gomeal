@@ -34,7 +34,12 @@ def _find_ingredient_candidates(
             i.name,
             1 - (
                 ie.embedding <=> %s::vector
-            ) AS similarity
+            ) AS similarity,
+            i.normalized_name,
+            i.source,
+            i.category,
+            i.media_url,
+            i.price
         FROM ingredient_embeddings AS ie
         INNER JOIN ingredient AS i
             ON i.id = ie.ingredient_id
@@ -52,6 +57,12 @@ def _find_ingredient_candidates(
     candidates = []
 
     for row in rows:
+
+        price = _row_value(
+            row,
+            "price",
+            7,
+        )
 
         candidates.append(
             {
@@ -71,6 +82,33 @@ def _find_ingredient_candidates(
                         "similarity",
                         2,
                     )
+                ),
+                "normalized_name": _row_value(
+                    row,
+                    "normalized_name",
+                    3,
+                ),
+                "source": _row_value(
+                    row,
+                    "source",
+                    4,
+                ),
+                "category": _row_value(
+                    row,
+                    "category",
+                    5,
+                ),
+                "media_url": _row_value(
+                    row,
+                    "media_url",
+                    6,
+                ),
+                # Postgres numeric arrives as Decimal, which Socket.IO
+                # cannot send as JSON.
+                "price": (
+                    float(price)
+                    if price is not None
+                    else None
                 ),
             }
         )

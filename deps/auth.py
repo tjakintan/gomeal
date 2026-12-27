@@ -1,3 +1,4 @@
+import hmac
 import os
 import jwt
 from fastapi import Header, HTTPException
@@ -20,3 +21,13 @@ def _user(authorization: str = Header(None)) -> dict:
         raise HTTPException(status_code=401, detail="invalid_or_expired_token")
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="invalid_or_expired_token")
+
+def _user_or_service(authorization: str = Header(None)) -> dict:
+    """
+    A signed-in user (JWT), or one of our own services (CHEFNEX_API_KEY).
+    Both are sent as a bearer token. A service has "service" as its sub.
+    """
+    key = os.getenv("CHEFNEX_API_KEY")
+    if key and hmac.compare_digest((authorization or "").encode(), f"Bearer {key}".encode()):
+        return {"sub": "service"}
+    return _user(authorization)

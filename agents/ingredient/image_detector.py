@@ -72,7 +72,10 @@ Rules:
             self.MODEL,
             torch_dtype=self.dtype,
             low_cpu_mem_usage=True,
-        ).to(self.device)
+            # Straight onto the GPU. Loading it into RAM first needs over 9 GB,
+            # which gets the process killed when the machine is short of memory.
+            device_map={"": self.device},
+        )
 
         self.model.eval()
 

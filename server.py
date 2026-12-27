@@ -12,7 +12,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from chefnex_socket import _chefNex_sockets  # noqa: E402  (after load_config has set the env)
+from chefnex_socket import _chefNex_sockets, _image_agent  # noqa: E402  (after load_config has set the env)
+from routes.generate import generate_router  # noqa: E402
+from routes.moderation import moderation_router  # noqa: E402
 
 PORT = settings.port
 
@@ -96,6 +98,13 @@ sio = socketio.AsyncServer(
 # Loads the in-process models (OWLv2, CLIP, bge). This runs before uvicorn
 # opens the port, so the ALB sees "connection refused" (= unhealthy) until it's done.
 _chefNex_sockets(sio)
+
+# moderation router
+app.include_router(moderation_router(_image_agent.ingredient_detector))
+
+# recipe generation router
+app.include_router(generate_router(
+    _image_agent.ingredient_detector, _image_agent.ingredient_extractor))
 
 
 socket_app = socketio.ASGIApp(sio, other_asgi_app=app)

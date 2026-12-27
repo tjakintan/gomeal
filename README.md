@@ -1,81 +1,236 @@
 # ChefNex
 
-ChefNex is GoMeal's real-time food-vision inference service. It receives an authenticated camera frame, identifies visible food, grounds each detection in the image, resolves known ingredients against the catalog, expands prepared dishes into likely components when necessary, and finds visually similar posts.
+ChefNex is GoMeal's food AI service. It does three things:
 
-## What it does
+- **Live food vision:** finds the food in a camera frame, draws boxes around it, matches it to the ingredient catalog and suggests similar posts.
+- **Recipe generation:** turns a dish name, a photo or a video into ingredients, steps, dietary labels, nutrition and a description.
+- **Image moderation:** checks post images for unsafe content and for whether they fit the recipe.
 
-- Detects distinct edible foods visible in an image.
-- Returns bounding boxes and confidence scores for detected items.
-- Matches food names to the ingredient catalog with semantic vector search.
-- Infers common core ingredients for prepared foods with low-confidence catalog matches.
-- Retrieves visually similar active GoMeal posts.
-- Delivers results to the client in real time over Socket.IO.
+One Python process loads all the models and serves everything on port 6970.
 
-## Architecture
+## Quick start
 
-```text
-Authenticated client
-        |
-        | image_frame (Socket.IO)
-        v
-FastAPI + Socket.IO server
-        |
-        v
-ImageAnalysis orchestrator
-  |       |          |                 |
-  |       |          |                 +--> CLIP image embedding
-  |       |          |                         |
-  |       |          |                         v
-  |       |          |                    pgvector post search
-  |       |          |
-  |       |          +--> OWL-V2 grounding --> bounding boxes
-  |       |
-  |       +--> BGE text embedding --> pgvector ingredient search
-  |
-  +--> Qwen3-VL visible-food detection
-                 |
-                 +--> ingredient expansion for weak dish matches
-                          |
-                          v
-                   OpenAI-compatible LLM
+You need Docker with the NVIDIA container toolkit, a GPU, and access to the GoMeal Postgres database. The models use about 10 GB of GPU memory.
+
+1. Set `DEV` in `config.env`, and create `.env.production` and `.env.development` (see [Configuration](#configuration)). `docker-compose.yml` also mounts `.env`, so that file must exist.
+2. Start the service:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. Wait for `Uvicorn running on http://0.0.0.0:6970`. The first start also downloads the models.
+
+   ```bash
+   docker compose logs -f chefnex
+   ```
+
+4. Generate a recipe:
+
+   ```bash
+   docker compose exec chefnex python generate_cli.py "chicken alfredo"
+   ```
+
+The code is copied into the image, so rebuild after every change. The service is down while the models reload.
+
+## API
+
+| Endpoint | Purpose | Login |
+| --- | --- | --- |
+| Socket.IO | Live camera frames and feedback | User JWT |
+| `POST /generate` | Recipe generation | User JWT or `CHEFNEX_API_KEY` |
+| `POST /generate/feedback` | Rate a generated recipe | User JWT |
+| `POST /moderate/image` | Image moderation | `CHEFNEX_API_KEY` |
+| `GET /health` | Load balancer check | None |
+
+HTTP endpoints take the token as `Authorization: Bearer <token>`.
+
+### `POST /generate`
+
+| Field | Meaning |
+| --- | --- |
+| `n` | Dish name |
+| `m` | Image or video: an https URL on a host in `MEDIA_ALLOWED_HOSTS`, or an S3 key in `MEDIA_BUCKET` |
+| `q` | `ingredients`, `steps`, `dietary`, `nutrition`, `description`, or `all` (default) |
+
+Send `n`, `m` or both.
+
+```bash
+curl http://localhost:6970/generate \
+  -H "Authorization: Bearer $CHEFNEX_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"n": "chicken alfredo", "q": "ingredients"}'
 ```
 
-## Models
+```json
+{
+  "generation_id": "0f8c…32 characters",
+  "ingredients": [
+    {
+      "id": 7, "name": "Fettuccine", "normalized_name": "fettuccine", "source": "manual",
+      "category": null, "media_url": "https://...", "price": 1.93,
+      "quantity": 200, "unit": "g"
+    }
+  ]
+}
+```
 
-| Purpose | Default model | How ChefNex uses it |
+The response holds a `generation_id`, and the requested field or all five for `all`. The types are in [`schemas/`](schemas).
+
+- `id` is null when an ingredient is not in the catalog.
+- Teaspoons, tablespoons and cups are converted to ml. An amount in any other unit is text, such as `"2 cloves"`.
+- Dietary and nutrition values are model estimates. Do not present them as allergy or medical advice.
+
+| Status | `detail` |
+| --- | --- |
+| 401 | `unauthorized_access`, `invalid_or_expired_token` |
+| 422 | `name_or_media_required`, `bad_media`, `no_dish_found` |
+| 500 | `generation_failed` (the reason is in the logs) |
+
+### `POST /generate/feedback`
+
+Rates a recipe within an hour of its generation. Voting again on the same `field` changes the vote.
+
+```json
+{ "generation_id": "0f8c…", "field": "steps", "rating": -1, "reason": "incomplete" }
+```
+
+`field` is the part being rated, `all` by default. `rating` is `1` or `-1`. `reason` applies only to `-1`: `wrong_dish`, `inaccurate`, `incomplete`, `unsafe` or `other`. Errors are `generation_expired` (404), `field_not_generated` (422) and `feedback_failed` (500).
+
+### `POST /moderate/image`
+
+Called by the moderation worker. `image` is a URL or S3 key, as above, or a base64 JPEG data URL.
+
+```json
+{ "image": "https://...", "context": { "title": "Carbonara", "ingredients": "egg, pancetta" } }
+```
+
+```json
+{ "flags": [], "relevant": true, "confidence": 0.95 }
+```
+
+`flags` can hold `nudity`, `sexual_content`, `minor_safety`, `graphic_violence`, `hate_symbol`, `drugs`, `weapons`, `self_harm` and `offensive_gesture`. The response is `null` when the model gave no usable answer. Send those images to manual review.
+
+### Socket.IO
+
+```javascript
+const socket = io("http://localhost:6970", { auth: { token: "<jwt>" } });
+
+socket.emit("image_frame", { data: bytes, width: 1280, height: 720, pixel_format: "jpeg" });
+
+socket.on("frame_results", ({ items, similar_post_ids }) => {});
+socket.on("detect_error", ({ message }) => {});   // "detect_failed"
+```
+
+`pixel_format` is `rgb` (default), `rgba`, `jpeg` or `png`. Each session processes one frame at a time. A second one is answered with `{ "error": "frame_already_processing" }`.
+
+Each item has `id`, `frameId`, `label`, `box` (`[x1, y1, x2, y2]` in pixels of the original frame), `score`, `frameWidth`, `frameHeight` and `ingredient`. For a dish, `ingredient.ingredients` lists its likely components.
+
+To rate an item within 15 minutes of its frame:
+
+```javascript
+socket.emit("feedback", { frame_id: item.frameId, item_id: item.id, rating: -1, reason: "wrong_item" });
+```
+
+`rating` is `1` or `-1`. `reason` applies only to `-1`: `wrong_item`, `wrong_box`, `wrong_ingredients`, `missing_item` or `other`.
+
+The frames of all `-1` votes and 10% of `1` votes are saved as `chefnex_image/<frame_id>.jpg` in `S3_ML_BUCKET_NAME`, and the key is stored in `image_key`.
+
+### `GET /health`
+
+Returns 200 `{"status": "ok"}`. It returns 503 with `draining` when AWS is about to reclaim the spot instance, or `llm_not_ready` when `LLM_HEALTH_URL` is set and does not answer.
+
+## How it works
+
+### Recipe generation
+
+```text
+dish name / image / video
+        |
+        v
+agents/image/media.py       an image is 1 frame, a video is up to 8 frames spread over its length
+        |
+        v
+agents/shared/context.py    Qwen looks at the input once and writes a RecipeContext
+        |
+        v
+agents/{ingredient,steps,dietary,nutrition,description}/generate.py
+                            read only the RecipeContext, and run as one batch
+```
+
+- The context holds the dish, likely ingredients, method, servings, constraints and uncertainties. It keeps the five parts consistent.
+- It is cached for 15 minutes, so asking for one field at a time analyzes the input only once.
+- An invalid model reply is retried once.
+- Recipes are generated one at a time. The audio of a video is not used.
+
+### Live food vision
+
+1. Qwen lists the food visible in the frame.
+2. BGE embeds each name, and pgvector finds the closest catalog ingredient.
+3. A name without an exact match or at least 85% similarity is treated as a dish, and Qwen lists its typical ingredients.
+4. OWLv2 finds a box for each food.
+5. CLIP embeds the frame, and pgvector finds similar active posts.
+
+### Models
+
+| Job | Default model | Variable |
 | --- | --- | --- |
-| Visible-food detection | `Qwen/Qwen3-VL-4B-Instruct` | Identifies distinct foods actually visible in a frame. |
-| Object grounding | `google/owlv2-base-patch16-ensemble` | Converts food labels into bounding boxes and scores. |
-| Ingredient semantic matching | `BAAI/bge-base-en-v1.5` | Embeds food text for nearest-neighbor lookup in the ingredient catalog. |
-| Similar-post retrieval | `openai/clip-vit-large-patch14-336` | Creates image embeddings for visual similarity search. |
-| Dish component expansion | `qwen3-4b-instruct-2507` | Infers common core ingredients for prepared dishes through an OpenAI-compatible endpoint. |
+| Seeing food, recipes, moderation | `Qwen/Qwen3-VL-4B-Instruct` | `VLM_MODEL` |
+| Boxes | `google/owlv2-base-patch16-ensemble` | `BOX_MODEL` |
+| Ingredient matching | `BAAI/bge-base-en-v1.5` (no default, must be set) | `TEXT_MODEL` |
+| Similar posts | `openai/clip-vit-large-patch14-336` (no default, must be set) | `IMAGE_MODEL` |
 
-The model names are configurable through environment variables. The component-expansion model uses the value of `LLM_MODEL` when configured; otherwise it falls back to the model above.
+### Stack
 
-## Image-analysis flow
+FastAPI and Socket.IO served by Uvicorn, PyTorch and Transformers for the models, Pillow and PyAV for media, Postgres with pgvector, and Docker Compose. Uvicorn runs a single worker because each worker would load its own copy of the models.
 
-1. The client connects with a JWT and emits an `image_frame` event.
-2. The service verifies the token and prevents concurrent processing for the same session.
-3. Qwen3-VL returns a JSON list of visible food items.
-4. ChefNex embeds each item and searches the ingredient catalog through PostgreSQL and pgvector.
-5. Exact or high-confidence ingredient matches are kept. Weak or missing dish matches are expanded into typical components with the configured LLM, then resolved against the catalog in a batch.
-6. OWL-V2 grounds the candidate food labels in the image and returns bounding boxes.
-7. CLIP embeds the frame and pgvector retrieves similar active posts.
-8. The service emits a `frame_results` event containing detected items and similar post IDs.
+## Configuration
 
-ChefNex deliberately separates visible detection from culinary inference: detected foods are based on the image, while dish components are an explicit inferred fallback.
+`config.env` holds one line, `DEV=true` or `DEV=false`. It selects `.env.development` or `.env.production`. Variables already set in the environment win. `config.env` is in git, so it must never hold secrets. The `.env` files are ignored.
 
-## Requirements
+```dotenv
+# Login
+JWT_ACCESS_SECRET=
+CHEFNEX_API_KEY=
 
-- Python 3.11 or later
-- PostgreSQL with the `pgvector` extension and the GoMeal ingredient/post embedding tables
-- Access to the configured Hugging Face model weights
-- An OpenAI-compatible endpoint for prepared-dish component expansion
-- CPU, Apple Silicon, or CUDA-capable hardware. CUDA is used automatically where available; OWL-V2 also supports MPS.
+# Postgres with pgvector (SSL is required)
+DB_HOST=
+DB_PORT=5432
+DB_NAME=
+DB_USER=
+DB_PASSWORD=
 
-## Setup
+# Models
+VLM_MODEL=Qwen/Qwen3-VL-4B-Instruct
+VLM_MODEL_DEVICE=cuda
+BOX_MODEL=google/owlv2-base-patch16-ensemble
+BOX_MODEL_DEVICE=cuda
+TEXT_MODEL=BAAI/bge-base-en-v1.5
+TEXT_MODEL_DEVICE=cuda
+IMAGE_MODEL=openai/clip-vit-large-patch14-336
+IMAGE_MODEL_DEVICE=cuda
+HF_HOME=/models/huggingface
 
-Create and activate a virtual environment, then install dependencies:
+# Media: comma-separated hosts that image and video URLs may use
+MEDIA_ALLOWED_HOSTS=
+
+# Bucket for rated camera frames. Needs AWS credentials.
+S3_ML_BUCKET_NAME=
+```
+
+Optional:
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | Server port, 6970 by default |
+| `CORS_ORIGINS` | Comma-separated browser origins. Native apps do not need it. |
+| `MEDIA_BUCKET` | Lets media be given as an S3 key. Needs AWS credentials. |
+| `LLM_BASE_URL` | Sends recipe generation and moderation to an OpenAI-compatible server such as vLLM. Live vision still uses the local model. |
+| `LLM_HEALTH_URL` | Makes `/health` also check that server |
+| `INGREDIENT_CACHE_TTL` | Seconds to cache catalog matches, 300 by default. 0 turns it off. |
+| `WATCH_SPOT_INTERRUPTION` | Watch for AWS spot shutdowns. On by default in production. |
+
+## Development
 
 ```bash
 python3 -m venv .venv
@@ -83,118 +238,46 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Create a `.env` file. Do not commit it.
+This needs Python 3.11 or later. Run the recipe tests. They fake the model and the catalog, so they need no GPU, database or downloads:
 
-```dotenv
-# Server
-BACK_END_PORT=6970
-
-# Authentication
-JWT_ACCESS_SECRET=replace-with-a-secure-secret
-
-# PostgreSQL / pgvector
-DB_HOST=your-database-host
-DB_PORT=5432
-DB_NAME=your-database-name
-DB_USER=your-database-user
-DB_PASSWORD=your-database-password
-
-# Text embedding model
-MODEL_NAME=BAAI/bge-base-en-v1.5
-MODEL_DEVICE=cpu
-
-# Image similarity model
-CLIP_MODEL=openai/clip-vit-large-patch14-336
-
-# Image analysis models
-VLM_MODEL=Qwen/Qwen3-VL-4B-Instruct
-IMAGE_MODEL=google/owlv2-base-patch16-ensemble
-# Optional: cpu, mps, or cuda
-IMAGE_MODEL_DEVICE=cpu
-
-# Model caching (optionsl)
-HF_HOME=/models/huggingface
+```bash
+python -m unittest tests.test_generate -v
 ```
 
-Start the service:
+Run the server without Docker, which needs the database and the models. Set `HF_HOME` to a folder you can write to:
 
 ```bash
 python -m server
 ```
 
-The health endpoint is available at `GET /health`:
+`generate_cli.py` calls a running server. Use `--field steps` for one part, `--media <url>` for an image or video, and `--server <url>` for another server.
 
-```json
-{"status":"ok"}
-```
+### Layout
 
-## Socket.IO API
+| Path | Contents |
+| --- | --- |
+| `server.py` | Starts the app, `/health`, spot shutdown watcher |
+| `chefnex_socket.py` | Socket.IO events |
+| `routes/` | HTTP routes, embeddings, catalog queries, feedback |
+| `agents/image/` | Live vision, media loading, moderation |
+| `agents/recipe.py` | Runs recipe generation |
+| `agents/shared/` | Recipe context, model calls, generator base class |
+| `agents/<field>/generate.py` | One generator per recipe field |
+| `services/` | Database and S3 access |
+| `migrations/` | Database changes. Run them by hand with `psql`, before deploying. |
+| `schemas/` | Pydantic types. Not named `types`, which clashes with Python's own module. |
+| `deps/auth.py` | JWT and API key checks |
 
-### Connect
+To add a recipe field: write a `FieldGenerator` subclass, add it to the list in `agents/recipe.py`, and add the field to `schemas/generator.py`.
 
-Clients must send a valid JWT in the Socket.IO authentication payload:
+## Deployment
 
-```javascript
-io("http://localhost:6970", {
-  auth: { token: "<jwt>" }
-});
-```
+A push to the `chefNex` branch deploys through [GitHub Actions](.github/workflows/deploy.yml). It runs `git reset --hard` in `~/chefNex` on the server and rebuilds the container. **Uncommitted changes to tracked files in that folder are lost.**
 
-Connections without a valid, unexpired token are rejected.
+## Security
 
-### Send an image frame
-
-Emit `image_frame` with raw image bytes and frame metadata:
-
-```javascript
-socket.emit("image_frame", {
-  data: imageBytes,
-  width: 1280,
-  height: 720,
-  pixel_format: "rgb"
-});
-```
-
-Only one frame may be processed at a time per socket session. A second simultaneous frame receives `frame_already_processing`.
-
-### Receive results
-
-Listen for `frame_results`:
-
-```javascript
-socket.on("frame_results", ({ items, similar_post_ids }) => {
-  console.log(items, similar_post_ids);
-});
-```
-
-`items` contains the grounded food detections and any resolved or inferred component data. `similar_post_ids` contains up to 10 matching active-post IDs by default.
-
-On processing failure, the service emits:
-
-```javascript
-socket.on("detect_error", ({ message }) => {
-  console.error(message); // "detect_failed"
-});
-```
-
-## Docker
-
-Build and run the service:
-
-```bash
-docker build -t chefnex .
-docker run --env-file .env -p 6970:6970 chefnex
-```
-
-When running the component-expansion endpoint on the Docker host, confirm that the configured `LLM_BASE_URL` is reachable from the container.
-
-## Observability and V2
-
-ChefNex logs model loading, detection, grounding, component expansion, and similar-post retrieval. As GoMeal enters V2, pair those operational signals with product analytics to measure analysis completion, inference latency, detection confidence, ingredient-result engagement, similar-post click-through, and retention. Use these metrics to prioritize model, retrieval, and user-experience improvements.
-
-## Security notes
-
-- Authenticate every Socket.IO connection with JWT validation.
-- Keep model, database, and API credentials in environment variables only.
-- Restrict CORS and Socket.IO allowed origins to trusted production clients before deployment.
-- Avoid logging raw frames, tokens, or personally identifiable data.
+- Keep secrets in the `.env` files only, never in `config.env`.
+- Keep `MEDIA_ALLOWED_HOSTS` short. It stops callers from making the server fetch other addresses.
+- `/generate` is open to every signed-in user. If you set `MEDIA_BUCKET`, they can pass any key in that bucket.
+- `/generate` has no per-user limit.
+- Do not log frames, tokens or personal data.

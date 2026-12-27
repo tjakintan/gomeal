@@ -11,7 +11,6 @@ against vLLM on the GPU box and LM Studio on my local machine.
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
