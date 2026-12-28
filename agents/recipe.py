@@ -23,9 +23,10 @@ from schemas import GenerateRequest, RecipeContext
 
 
 class RecipeGenerator:
-    def __init__(self, detector, extractor) -> None:
-        """Reuses the loaded IngredientImageDetector model and IngredientExtractor."""
-        llm = QwenChat(detector)
+    def __init__(self, detector, extractor, llm=None) -> None:
+        """Reuses the loaded IngredientImageDetector model and IngredientExtractor.
+        llm: anything with QwenChat's complete(), such as BedrockChat."""
+        llm = llm or QwenChat(detector)
         self.context_builder = ContextBuilder(llm)
         generators: list[FieldGenerator] = [
             IngredientGenerator(llm, extractor),

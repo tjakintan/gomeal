@@ -12,9 +12,17 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from chefnex_socket import _chefNex_sockets, _image_agent  # noqa: E402  (after load_config has set the env)
+from agents.chat import ChatAgent, ChatStore  # noqa: E402
+from agents.recipe import RecipeGenerator  # noqa: E402
+from agents.shared.bedrock import BedrockChat  # noqa: E402
+from chat_socket import register_chat  # noqa: E402
+from chefnex_socket import (  # noqa: E402  (after load_config has set the env)
+    _authenticated_sessions, _chefNex_sockets, _image_agent)
+from routes.embed.text import generate_embeddings  # noqa: E402
 from routes.generate import generate_router  # noqa: E402
 from routes.moderation import moderation_router  # noqa: E402
+from schemas import GenerateRequest  # noqa: E402
+from services.db import query  # noqa: E402
 
 PORT = settings.port
 
@@ -105,6 +113,21 @@ app.include_router(moderation_router(_image_agent.ingredient_detector))
 # recipe generation router
 app.include_router(generate_router(
     _image_agent.ingredient_detector, _image_agent.ingredient_extractor))
+
+# chat: talks through Bedrock, and writes recipes there too, so the GPU stays free for scans
+_chat_recipes = RecipeGenerator(
+    _image_agent.ingredient_detector, _image_agent.ingredient_extractor, llm=BedrockChat())
+
+
+def _write_recipe(request: str):
+    context, fields = _chat_recipes.generate(GenerateRequest(n=request))
+    return context.dish_name, fields
+
+
+register_chat(sio, _authenticated_sessions, ChatAgent(
+    ChatStore(query),
+    embed=lambda text: generate_embeddings([text])[0].tolist(),
+    write_recipe=_write_recipe))
 
 
 socket_app = socketio.ASGIApp(sio, other_asgi_app=app)

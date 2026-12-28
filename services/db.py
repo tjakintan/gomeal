@@ -2,7 +2,7 @@ import os
 import time
 
 import psycopg2
-from psycopg2.pool import SimpleConnectionPool
+from psycopg2.pool import ThreadedConnectionPool
 from psycopg2.extras import RealDictCursor
 
 
@@ -12,7 +12,8 @@ DB_PASSWORD = os.getenv("DB_PASSWORD")
 DB_NAME = os.getenv("DB_NAME")
 DB_PORT = int(os.getenv("DB_PORT", 5432))
 
-db_pool = SimpleConnectionPool(
+# Threaded: FastAPI and the sockets call this from several threads at once.
+db_pool = ThreadedConnectionPool(
     minconn=1,
     maxconn=5,
     host=DB_HOST,
