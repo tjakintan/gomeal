@@ -26,6 +26,7 @@ from routes.embed.text import generate_embeddings  # noqa: E402
 from routes.generate import generate_router  # noqa: E402
 from routes.moderation import moderation_router  # noqa: E402
 from schemas import GenerateRequest  # noqa: E402
+from services import chat_media  # noqa: E402
 from services.db import query  # noqa: E402
 from services.speech import Transcriber  # noqa: E402
 from services.voice import Speaker  # noqa: E402
@@ -154,7 +155,7 @@ register_chat(sio, _authenticated_sessions, ChatAgent(ChatStore(query), build_ag
     write_field=_write_field,
     find_prices=_find_prices,
     similar_posts=lambda image: image_agent.similar_post_finder.find(image, limit=20)),
-    transcribe=_load_transcriber(), speak=Speaker().speak))
+    transcribe=_load_transcriber(), speak=Speaker().speak, media_files=chat_media))
 
 
 socket_app = socketio.ASGIApp(sio, other_asgi_app=app)

@@ -45,6 +45,7 @@ from agents.recipe.agent import RecipeAgent, to_row
 from agents.registry import FIELD_AGENTS, build_agents
 from agents.users.agent import UsersAgent
 from services.speech import SAMPLE_RATE, SpeechError, decode_audio, is_silent
+from services import chat_media
 from services.voice import Speaker, speakable
 from schemas import Cart, FeedCard
 from sockets.chat_socket import register_chat
@@ -259,6 +260,8 @@ class ChatCase(unittest.TestCase):
         return self.agent().run(sub, text, conversation_id,
                                 lambda e, d: self.events.append((e, d)), media, post_id)
 
+    media_files = None
+
     def agent(self):
         posts = PostAgent(self.store, self.embed)
         return ChatAgent(self.store, [
@@ -266,7 +269,7 @@ class ChatCase(unittest.TestCase):
             *(agent(self.store, self.write_field) for agent in FIELD_AGENTS),
             ImageAgent(posts, lambda image: [2, 1]), CartAgent(self.store, self.find_prices),
             CreditAgent(self.store), UsersAgent(self.store), MemoryAgent(self.store),
-        ], client=self.bedrock)
+        ], client=self.bedrock, media_files=self.media_files)
 
     def result(self):
         return self.tool_results()[0]["content"][0]["json"]
@@ -406,7 +409,7 @@ class MediaTest(ChatCase):
         picture, text = self.content()
         self.assertEqual(picture["image"]["format"], "jpeg")
         self.assertEqual(text, {"text": "how do I make this?"})
-        self.assertEqual(self.store.messages[0][3], {"media": "photo", "media_url": None})
+        self.assertEqual(self.store.messages[0][3], {"media": "photo"})
 
     def test_photo_without_text(self):
         self.chat("", says("That is jollof."), media=jpeg())
@@ -422,6 +425,21 @@ class MediaTest(ChatCase):
                          ["Video frame at 0.5s:", None, "Video frame at 1.5s:", None,
                           "how do I make this?"])
         self.assertEqual(self.store.messages[0][3], {"media": "video", "media_url": url})
+
+    def test_media_is_kept_for_when_the_chat_is_reopened(self):
+        files = self.media_files = mock.Mock()
+        files.save.return_value = "ann/ai_messages/1.jpg"
+        self.chat("what is it?", says("Jollof."), media=jpeg())
+        self.assertEqual(files.save.call_args.args[::2], ("ann", "photo"))
+        self.assertEqual(self.store.messages[0][3], {"media": "photo", "media_key": "ann/ai_messages/1.jpg"})
+
+    def test_reply_survives_when_media_cannot_be_saved(self):
+        self.media_files = mock.Mock()
+        self.media_files.save.side_effect = RuntimeError("s3")
+        with mock.patch("builtins.print"):
+            self.chat("what is it?", says("Jollof."), media=jpeg())
+        self.assertEqual(self.store.messages[0][3], {"media": "photo"})
+        self.assertEqual(self.store.messages[-1][2], "Jollof.")
 
     def test_iphone_photo_is_read_whole(self):
         # Seen live: read as a video, a HEIC photo gave only one 512 px tile of itself.
@@ -1028,6 +1046,56 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(opened["rating"], -1)
 
 
+# --------------------------------------------------------------------- media of a chat
+class ChatMediaTest(unittest.TestCase):
+    def setUp(self):
+        self.s3 = mock.Mock()
+        patch = mock.patch.object(chat_media, "_s3", return_value=self.s3)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_photo_is_saved_without_its_metadata(self):
+        buffer = io.BytesIO()
+        exif = Image.Exif()
+        exif[0x0112], exif[0x010E] = 6, "home address"  # sideways, with a description
+        Image.new("RGB", (400, 200), "red").save(buffer, "JPEG", exif=exif)
+        key = chat_media.save("18", buffer.getvalue(), "photo")
+        self.assertRegex(key, r"^18/ai_messages/[0-9a-f]{32}\.jpg$")
+        put = self.s3.put_object.call_args.kwargs
+        self.assertEqual((put["Key"], put["ContentType"]), (key, "image/jpeg"))
+        self.assertNotIn(b"home address", put["Body"])
+        self.assertEqual(Image.open(io.BytesIO(put["Body"])).size, (200, 400))
+
+    def test_video_type(self):
+        for data, extension in ((b"\0\0\0\x18ftypqt  ", "mov"), (b"\0\0\0\x18ftypisom", "mp4"),
+                                (b"\x1a\x45\xdf\xa3", "webm")):
+            self.assertTrue(chat_media.save("18", data, "video").endswith("." + extension))
+
+    def test_uploaded_file_is_copied_only_from_our_bucket(self):
+        url = "https://gomeal-storage.s3.amazonaws.com/18/messages/videos/1.mp4"
+        self.assertTrue(chat_media.save("18", url, "video").endswith(".mp4"))
+        self.assertEqual(self.s3.copy_object.call_args.kwargs["CopySource"]["Key"], "18/messages/videos/1.mp4")
+        self.assertIsNone(chat_media.save("18", "https://ok.test/a.mp4", "video"))
+
+    def test_open_and_delete(self):
+        store, files = mock.Mock(), mock.Mock()
+        agent = ChatAgent(store, [], client=mock.Mock(), media_files=files)
+        store.open_history.return_value = [{"id": "1", "media_url": None, "media_key": "k"},
+                                           {"id": "2", "media_url": None, "media_key": None}]
+        files.url.return_value = "https://signed"
+        self.assertEqual(agent.open("ann", "c1"), [{"id": "1", "media_url": "https://signed"},
+                                                   {"id": "2", "media_url": None}])
+        store.open_history.return_value = None
+        self.assertIsNone(agent.open("bob", "c1"))
+        store.media_keys.return_value = ["k"]
+        store.delete_conversation.return_value = False
+        self.assertFalse(agent.delete("bob", "c1"))
+        files.delete.assert_not_called()
+        store.delete_conversation.return_value = True
+        self.assertTrue(agent.delete("ann", "c1"))
+        files.delete.assert_called_once_with(["k"])
+
+
 # --------------------------------------------------------------------- speech
 def recording(seconds, volume=0.3, rate=44100):
     """An m4a file with a tone in it, like the phone's recorder makes."""
@@ -1225,10 +1293,10 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
     async def test_history(self):
         self.agent.store.conversations.return_value = [{"id": "c1"}]
         self.assertEqual(await self.send("s1", {}, "chat_history"), {"conversations": [{"id": "c1"}]})
-        self.agent.store.open_history.return_value = None
+        self.agent.open.return_value = None
         self.assertEqual(await self.send("s3", {"conversation_id": "c1"}, "chat_open"),
                          {"error": "conversation_not_found"})
-        self.agent.store.open_history.assert_called_once_with("bob", "c1")
+        self.agent.open.assert_called_once_with("bob", "c1")
         for event in ("chat_history", "chat_open"):
             self.assertEqual(await self.send("nobody", {"conversation_id": "c1"}, event),
                              {"error": "unauthorized_access"})
@@ -1280,7 +1348,7 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
                              {"error": "bad_message"})
 
     async def test_delete(self):
-        delete, event = self.agent.store.delete_conversation, "chat_delete"
+        delete, event = self.agent.delete, "chat_delete"
         delete.return_value = True
         self.assertEqual(await self.send("s1", {"conversation_id": "c1"}, event), {"ok": True})
         delete.assert_called_once_with("ann", "c1")
@@ -1299,7 +1367,7 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
         await self.send("s1", {"text": "hey"})
         self.assertEqual(await self.send("s2", {"conversation_id": "c1"}, "chat_delete"),
                          {"error": "still_replying"})
-        self.agent.store.delete_conversation.assert_not_called()
+        self.agent.delete.assert_not_called()
 
     async def test_rate(self):
         message, rate = "6f1c1f0e-0000-4000-8000-000000000001", self.agent.store.rate_message

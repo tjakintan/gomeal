@@ -151,7 +151,7 @@ socket.on("chat_posts", ({ posts }) => {});       // a card, here FeedCards
 socket.on("chat_done", ({ conversation_id, message_id }) => {});
 ```
 
-Leave out `conversation_id` to start a conversation. A message can hold a photo or a video. For a voice message, send the audio file as `chat_transcribe {audio}` and then the text it returns as `chat_message`. In a spoken conversation, add a `personality` to the message, and get the reply as an mp3 with `chat_speak {message_id, voice}`. That uses Amazon Polly and needs the `polly:SynthesizeSpeech` permission. `chat_rate {message_id, rating}` saves a 👍 (`1`) or 👎 (`-1`) in `ai_messages.rating`, and `0` takes it back. `chat_delete {conversation_id}` deletes a conversation for good. [`chat_socket.py`](sockets/chat_socket.py) lists every event, and [`agents/chat/README.md`](agents/chat/README.md) explains routing and memory.
+Leave out `conversation_id` to start a conversation. A message can hold a photo or a video. For a voice message, send the audio file as `chat_transcribe {audio}` and then the text it returns as `chat_message`. In a spoken conversation, add a `personality` to the message, and get the reply as an mp3 with `chat_speak {message_id, voice}`. That uses Amazon Polly and needs the `polly:SynthesizeSpeech` permission. `chat_rate {message_id, rating}` saves a 👍 (`1`) or 👎 (`-1`) in `ai_messages.rating`, and `0` takes it back. `chat_delete {conversation_id}` deletes a conversation for good. Photos and videos are kept in S3 as `<user>/ai_messages/<id>`. They stay private: `chat_open` gives links that work for 12 hours. [`chat_socket.py`](sockets/chat_socket.py) lists every event, and [`agents/chat/README.md`](agents/chat/README.md) explains routing and memory.
 
 | Agent | Answers about |
 | --- | --- |
@@ -257,6 +257,7 @@ Optional:
 | `LLM_HEALTH_URL` | Makes `/health` also check that server |
 | `CHAT_DAILY_LIMIT` | Chat messages per user per day, 100 by default |
 | `SPEECH_MODEL` | Whisper model for voice messages, `openai/whisper-large-v3-turbo` by default. `SPEECH_MODEL_DEVICE` is `cuda` by default. |
+| `CHAT_MEDIA_BUCKET` | Bucket for the photos and videos of chats, `gomeal-storage` by default. Needs permission to get, put and delete. |
 | `POLLY_REGION` | AWS region for spoken replies, `us-east-1` by default. It must have the neural voices. |
 | `PRICE_CURRENCY` | Currency of catalog prices, `USD` by default |
 | `INGREDIENT_CACHE_TTL` | Seconds to cache catalog matches, 300 by default. 0 turns it off. |

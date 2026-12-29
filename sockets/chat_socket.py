@@ -13,10 +13,13 @@ App sends:     chat_message {text?, conversation_id?, media? | media_url?, post_
                chat_rate {message_id, rating}  -> {ok}. rating is 1 or -1, and 0 takes it back.
                message_id is a reply's, from chat_done or chat_open
                chat_history {}  -> {conversations: [{id, title, updated_at}]}, newest first
-               chat_delete {conversation_id}  -> {ok}. Deletes it for good, with its messages.
+               chat_delete {conversation_id}  -> {ok}. Deletes it for good, with its messages
+               and their photos and videos.
                Errors: conversation_not_found, still_replying
                chat_open {conversation_id}  -> {messages: [{id, role, content, created_at,
                media, media_url, rating, cards: [{event, data}]}]}, where cards are the events below
+               media_url in chat_open is a link that works for 12 hours: open the chat again
+               for a new one.
                media is the raw bytes of one photo or video, for small files: the whole message
                must fit in the socket's 10 MB. media_url is an https URL on MEDIA_ALLOWED_HOSTS,
                for a file the app has already uploaded, up to 100 MB. Use it for videos.
@@ -220,7 +223,7 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
         if sub in busy:  # the reply still has to be saved, maybe in this conversation
             return {"error": "still_replying"}
         ok = await asyncio.to_thread(
-            agent.store.delete_conversation, sub, data["conversation_id"])
+            agent.delete, sub, data["conversation_id"])
         return {"ok": True} if ok else {"error": "conversation_not_found"}
 
     @sio.on("chat_open")
@@ -231,5 +234,5 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
         if not isinstance(data, dict) or not isinstance(data.get("conversation_id"), str):
             return {"error": "bad_message"}
         messages = await asyncio.to_thread(
-            agent.store.open_history, str(user["sub"]), data["conversation_id"])
+            agent.open, str(user["sub"]), data["conversation_id"])
         return {"error": "conversation_not_found"} if messages is None else {"messages": messages}

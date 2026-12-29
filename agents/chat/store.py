@@ -68,6 +68,14 @@ class ChatStore(Store):
                          "WHERE m.conversation_id = c.id) ORDER BY updated_at DESC LIMIT %s", (sub, limit))
         return [{**r, "updated_at": r["updated_at"].isoformat()} for r in rows]
 
+    def media_keys(self, sub: str, conversation_id: str) -> list[str]:
+        rows = self._run(
+            """SELECT m.metadata->>'media_key' AS key FROM ai_messages m
+               JOIN ai_conversations c ON c.id = m.conversation_id
+               WHERE c.id::text = %s AND c.user_sub = %s AND m.metadata ? 'media_key'""",
+            (conversation_id, sub))
+        return [r["key"] for r in rows if r["key"]]
+
     def delete_conversation(self, sub: str, conversation_id: str) -> bool:
         """For good, with its messages."""
         return bool(self._run("DELETE FROM ai_conversations WHERE id::text = %s AND user_sub = %s "
@@ -103,6 +111,7 @@ class ChatStore(Store):
                 "id": r["id"], "role": r["role"], "content": r["content"],
                 "created_at": r["created_at"].isoformat(),
                 "media": meta.get("media"), "media_url": meta.get("media_url"),
+                "media_key": meta.get("media_key"),
                 "rating": r["rating"],
                 "cards": ([{"event": "chat_posts", "data": {"posts": found}}] if found else [])
                 + meta.get("cards", [])

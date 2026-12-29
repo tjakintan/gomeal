@@ -90,12 +90,14 @@ class ChatError(Exception):
 class ChatAgent:
     def __init__(self, store, agents: list[Agent], client=None, model: str = CHAT_MODEL,
                  transcribe: Callable[[bytes], str] | None = None,
-                 speak: Callable[[str, str], bytes] | None = None) -> None:
+                 speak: Callable[[str, str], bytes] | None = None, media_files=None) -> None:
         """store: ChatStore. agents: see agents/registry.py. transcribe: audio file to text.
-        speak: text and voice to an mp3."""
+        speak: text and voice to an mp3. media_files: services/chat_media.py, which keeps what
+        users send."""
         self.store = store
         self._transcribe = transcribe
         self._speak = speak
+        self._files = media_files
         self._spoken: TTLCache = TTLCache(maxsize=10_000, ttl=86_400)  # replies read out per user
         self.client = client or bedrock_client()
         self.model = model
@@ -129,8 +131,8 @@ class ChatAgent:
         if not conversation:
             raise ChatError("conversation_not_found")
         conversation_id = conversation["id"]
-        attached = {"media": kind, "media_url": media if isinstance(media, str) else None}
-        self.store.add_message(conversation_id, "user", text, attached if kind else None)
+        attached = {"media": kind, **self._keep(sub, media, kind)} if kind else None
+        self.store.add_message(conversation_id, "user", text, attached)
         emit("chat_started", {"conversation_id": conversation_id})
 
         memory = self.store.memory(sub)
@@ -214,6 +216,41 @@ class ChatAgent:
             raise ChatError("daily_limit")
         self._spoken[sub] = self._spoken.get(sub, 0) + 1
         return self._speak(text, voice)
+
+    # ---------------------------------------------------------------- saved chats
+    def _keep(self, sub: str, media: bytes | str, kind: str) -> dict[str, str]:
+        """What a reopened chat needs to show the photo or video. Failing to save it does not
+        stop the reply."""
+        key = None
+        if self._files:
+            try:
+                key = self._files.save(sub, media, kind)
+            except Exception as exc:
+                print(f"[chat] media not saved user={sub}: {type(exc).__name__}: {exc}")
+        if key:
+            return {"media_key": key}
+        return {"media_url": media} if isinstance(media, str) else {}
+
+    def open(self, sub: str, conversation_id: str) -> list[dict] | None:
+        """The messages of a conversation, with links to the media in it."""
+        messages = self.store.open_history(sub, conversation_id)
+        for message in messages or []:
+            key = message.pop("media_key", None)
+            if key and self._files:
+                message["media_url"] = self._files.url(key)
+        return messages
+
+    def delete(self, sub: str, conversation_id: str) -> bool:
+        """For good, with its messages and their media."""
+        keys = self.store.media_keys(sub, conversation_id)
+        if not self.store.delete_conversation(sub, conversation_id):
+            return False
+        if keys and self._files:
+            try:
+                self._files.delete(keys)
+            except Exception as exc:
+                print(f"[chat] media not deleted {keys}: {type(exc).__name__}: {exc}")
+        return True
 
     @staticmethod
     def _look(media: bytes | str) -> tuple[list, list[dict]]:
