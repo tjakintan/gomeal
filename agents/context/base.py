@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, Callable
 
-from agents.shared.llm import QwenChat
+from agents.context.llm import QwenChat
 from schemas import RecipeContext
 
 MAX_NEW_TOKENS = 1200

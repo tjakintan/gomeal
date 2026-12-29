@@ -38,7 +38,7 @@ sys.modules.setdefault("services.db", _db)
 
 from agents.image import media  # noqa: E402
 from agents.ingredient.generate import IngredientGenerator, _to_app_unit  # noqa: E402
-from agents.shared.llm import QwenChat  # noqa: E402
+from agents.context.llm import QwenChat  # noqa: E402
 from agents.steps.generate import StepsGenerator, _seconds_in  # noqa: E402
 from deps.auth import ACCESS_SECRET  # noqa: E402
 from routes.generate import generate_router  # noqa: E402

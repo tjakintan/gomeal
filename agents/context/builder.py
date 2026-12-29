@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 
-from agents.shared.base import complete_parsed, parse_json
-from agents.shared.llm import QwenChat
+from agents.context.base import complete_parsed, parse_json
+from agents.context.llm import QwenChat
 from schemas import RecipeContext
 
 PROMPT = """You are a chef who works out what dish someone is cooking.

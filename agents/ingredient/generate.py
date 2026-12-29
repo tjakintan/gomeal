@@ -6,7 +6,7 @@ from typing import Any, get_args
 
 from pydantic import BaseModel, Field, field_validator
 
-from agents.shared.base import FieldGenerator, PoorReply, parse_json
+from agents.context.base import FieldGenerator, PoorReply, parse_json
 from schemas import IngredientInput, RecipeContext, Unit
 
 UNITS = set(get_args(Unit))

@@ -1,17 +1,21 @@
+"""Socket events for live food scanning.
+
+App sends:     image_frame {data, width, height, pixel_format?}
+               feedback {frame_id, item_id, rating, reason?}
+Server emits:  generating_image {generating}: true when a frame is being worked on, false when it
+               is finished or has failed
+               frame_results {items, similar_post_ids} or detect_error {message}, in between
+"""
+import asyncio
+import os
 import random
 import uuid
-import os
 
-import jwt
 import socketio
-
-import asyncio
-
 from cachetools import TTLCache
 from pydantic import ValidationError
 
 from agents.image import ImageAnalysis
-from deps.auth import decode_token
 from routes.feedback import save_feedback, set_image_key
 from schemas import ImageFeedbackRequest
 from services.storage import upload_frame
@@ -23,13 +27,6 @@ PIPELINE_VERSION = os.getenv(
     "Qwen/Qwen3-VL-4B-Instruct",
 )
 
-# session_id -> user payload, tracks which sockets are authenticated
-_authenticated_sessions: dict[str, dict] = {}
-
-# session_id -> True while a frame is being processed, so we never
-# run ImageAgent.run() concurrently for the same session.
-_image_in_flight: dict[str, bool] = {}
-
 # frame_id -> what we need to reconstruct a prediction when a rating arrives.
 # TTL keeps memory bounded; frames nobody rates just expire.
 _recent_frames: TTLCache = TTLCache(maxsize=200, ttl=900)
@@ -40,10 +37,10 @@ UPLOAD_SHARE_OF_GOOD_FRAMES = 0.1
 # Uploads still running. asyncio only keeps weak references to tasks.
 _uploads: set[asyncio.Task] = set()
 
-# Loaded once at import time — ImageAgent.__init__ pulls in both the
+# Loaded once at import time: ImageAnalysis.__init__ pulls in both the
 # VLM and the box detector, which is far too expensive to redo per
 # connection or per frame.
-_image_agent = ImageAnalysis()
+image_agent = ImageAnalysis()
 
 
 async def _store_frame(feedback_id: int, frame_id: str, frame: dict) -> None:
@@ -55,66 +52,43 @@ async def _store_frame(feedback_id: int, frame_id: str, frame: dict) -> None:
                 frame["pixel_format"])
         await asyncio.to_thread(set_image_key, feedback_id, frame["image_key"])
     except Exception as exc:
-        print(f"[chefNex_socket] frame_upload_error id={feedback_id}: {type(exc).__name__}: {exc}")
+        print(f"[image_socket] frame_upload_error id={feedback_id}: {type(exc).__name__}: {exc}")
 
 
-def _chefNex_sockets(sio: socketio.AsyncServer):
-
-    @sio.on("connect")
-    async def connect(sid, environ, auth):
-        token = (auth or {}).get("token")
-
-        if not token:
-            raise socketio.exceptions.ConnectionRefusedError("unauthorized_access")
-
-        try:
-            user = decode_token(token)
-        except jwt.ExpiredSignatureError:
-            raise socketio.exceptions.ConnectionRefusedError("invalid_or_expired_token")
-        except jwt.InvalidTokenError:
-            raise socketio.exceptions.ConnectionRefusedError("invalid_or_expired_token")
-
-        _authenticated_sessions[sid] = user
-        print(f"[chefNex_socket] => connected_{sid}_user_{user.get('sub')}")
-
-
-    @sio.on("disconnect")
-    async def disconnect(sid):
-        _authenticated_sessions.pop(sid, None)
-        _image_in_flight.pop(sid, None)
-        print(f"[chefNex_socket] => disconnected_{sid}")
-
+def register_images(sio: socketio.AsyncServer, sessions: dict[str, dict]) -> None:
+    in_flight: set[str] = set()  # sessions with a frame being processed: one at a time each
 
     @sio.on("image_frame")
     async def image_frame(sid, data):
-        print(f"[chefNex_socket] image_frame_received sid={sid}")
+        print(f"[image_socket] image_frame_received sid={sid}")
 
-        user = _authenticated_sessions.get(sid)
+        user = sessions.get(sid)
 
         if not user:
-            print(f"[chefNex_socket] unauthorized_access sid={sid}")
+            print(f"[image_socket] unauthorized_access sid={sid}")
             return {"error": "unauthorized_access"}
 
-        if _image_in_flight.get(sid):
-            print(f"[chefNex_socket] frame_already_processing sid={sid}")
+        if sid in in_flight:
+            print(f"[image_socket] frame_already_processing sid={sid}")
             return {"error": "frame_already_processing"}
 
-        _image_in_flight[sid] = True
-        print(f"[chefNex_socket] processing_started sid={sid}")
+        in_flight.add(sid)
+        print(f"[image_socket] processing_started sid={sid}")
 
         try:
+            await sio.emit("generating_image", {"generating": True}, to=sid)
             image_bytes = data["data"]
             width = int(data["width"])
             height = int(data["height"])
             pixel_format = data.get("pixel_format", "rgb")
 
             print(
-                f"[chefNex_socket] frame_data sid={sid} bytes={len(image_bytes)} "
+                f"[image_socket] frame_data sid={sid} bytes={len(image_bytes)} "
                 f"width={width} height={height} pixel_format={pixel_format}"
             )
 
             results = await asyncio.to_thread(
-                _image_agent.run,
+                image_agent.run,
                 bytes(image_bytes),
                 width=width,
                 height=height,
@@ -132,11 +106,11 @@ def _chefNex_sockets(sio: socketio.AsyncServer):
                 "height": height,
                 "pixel_format": pixel_format,
                 "items": results["items"],
-                "trace": results.get("trace"),  
+                "trace": results.get("trace"),
             }
 
             print(
-                f"[chefNex_socket] emitting_frame_results sid={sid} "
+                f"[image_socket] emitting_frame_results sid={sid} "
                 f"frame_id={frame_id} items={len(results['items'])} "
                 f"similar_posts={len(results['similar_post_ids'])}"
             )
@@ -151,17 +125,18 @@ def _chefNex_sockets(sio: socketio.AsyncServer):
             )
 
         except Exception as exc:
-            print(f"[chefNex_socket] => image_frame_error_{sid}: {type(exc).__name__}: {exc}")
+            print(f"[image_socket] => image_frame_error_{sid}: {type(exc).__name__}: {exc}")
             await sio.emit("detect_error", {"message": "detect_failed"}, to=sid)
 
         finally:
-            _image_in_flight[sid] = False
-            print(f"[chefNex_socket] processing_finished sid={sid}")
+            in_flight.discard(sid)  # first, so the app can send the next frame at once
+            await sio.emit("generating_image", {"generating": False}, to=sid)
+            print(f"[image_socket] processing_finished sid={sid}")
 
 
     @sio.on("feedback")
     async def feedback(sid, data):
-        user = _authenticated_sessions.get(sid)
+        user = sessions.get(sid)
         if not user:
             return {"error": "unauthorized_access"}
 
@@ -192,7 +167,7 @@ def _chefNex_sockets(sio: socketio.AsyncServer):
                 trace=frame.get("trace"),
             )
         except Exception as exc:
-            print(f"[chefNex_socket] feedback_error sid={sid}: {type(exc).__name__}: {exc}")
+            print(f"[image_socket] feedback_error sid={sid}: {type(exc).__name__}: {exc}")
             return {"error": "feedback_failed"}
 
         if vote.rating == -1 or random.random() < UPLOAD_SHARE_OF_GOOD_FRAMES:

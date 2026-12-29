@@ -1,7 +1,7 @@
 """Estimate the recipe's nutrition per serving."""
 from __future__ import annotations
 
-from agents.shared.base import FieldGenerator, parse_json
+from agents.context.base import FieldGenerator, parse_json
 from schemas import NutritionData, PerServingNutrition, RecipeContext
 
 

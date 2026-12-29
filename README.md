@@ -1,16 +1,17 @@
 # ChefNex
 
-ChefNex is GoMeal's food AI service. It does three things:
+ChefNex is GoMeal's food AI service. It does four things:
 
 - **Live food vision:** finds the food in a camera frame, draws boxes around it, matches it to the ingredient catalog and suggests similar posts.
 - **Recipe generation:** turns a dish name, a photo or a video into ingredients, steps, dietary labels, nutrition and a description.
+- **Chat:** answers about food and GoMeal, and routes each question to the agent for posts, recipes, carts, credits or users.
 - **Image moderation:** checks post images for unsafe content and for whether they fit the recipe.
 
 One Python process loads all the models and serves everything on port 6970.
 
 ## Quick start
 
-You need Docker with the NVIDIA container toolkit, a GPU, and access to the GoMeal Postgres database. The models use about 10 GB of GPU memory.
+You need Docker with the NVIDIA container toolkit, a GPU, and access to the GoMeal Postgres database. The models use about 12 GB of GPU memory.
 
 1. Set `DEV` in `config.env`, and create `.env.production` and `.env.development` (see [Configuration](#configuration)). `docker-compose.yml` also mounts `.env`, so that file must exist.
 2. Start the service:
@@ -37,7 +38,7 @@ The code is copied into the image, so rebuild after every change. The service is
 
 | Endpoint | Purpose | Login |
 | --- | --- | --- |
-| Socket.IO | Live camera frames and feedback | User JWT |
+| Socket.IO | Chat, live camera frames and feedback | User JWT |
 | `POST /generate` | Recipe generation | User JWT or `CHEFNEX_API_KEY` |
 | `POST /generate/feedback` | Rate a generated recipe | User JWT |
 | `POST /moderate/image` | Image moderation | `CHEFNEX_API_KEY` |
@@ -118,6 +119,7 @@ const socket = io("http://localhost:6970", { auth: { token: "<jwt>" } });
 
 socket.emit("image_frame", { data: bytes, width: 1280, height: 720, pixel_format: "jpeg" });
 
+socket.on("generating_image", ({ generating }) => {});   // true while a frame is worked on
 socket.on("frame_results", ({ items, similar_post_ids }) => {});
 socket.on("detect_error", ({ message }) => {});   // "detect_failed"
 ```
@@ -136,6 +138,32 @@ socket.emit("feedback", { frame_id: item.frameId, item_id: item.id, rating: -1, 
 
 The frames of all `-1` votes and 10% of `1` votes are saved as `chefnex_image/<frame_id>.jpg` in `S3_ML_BUCKET_NAME`, and the key is stored in `image_key`.
 
+### Chat
+
+Chat uses the same socket and login. Send a message, and draw the events that come back:
+
+```javascript
+socket.emit("chat_message", { text: "what's trending?", conversation_id }, (ack) => {});
+
+socket.on("generating_chat", ({ generating, conversation_id }) => {});   // true until the reply has ended
+socket.on("chat_token", ({ text }) => {});        // the reply, piece by piece
+socket.on("chat_posts", ({ posts }) => {});       // a card, here FeedCards
+socket.on("chat_done", ({ conversation_id, message_id }) => {});
+```
+
+Leave out `conversation_id` to start a conversation. A message can hold a photo or a video. For a voice message, send the audio file as `chat_transcribe {audio}` and then the text it returns as `chat_message`. In a spoken conversation, add a `personality` to the message, and get the reply as an mp3 with `chat_speak {message_id, voice}`. That uses Amazon Polly and needs the `polly:SynthesizeSpeech` permission. `chat_rate {message_id, rating}` saves a 👍 (`1`) or 👎 (`-1`) in `ai_messages.rating`, and `0` takes it back. [`chat_socket.py`](sockets/chat_socket.py) lists every event, and [`agents/chat/README.md`](agents/chat/README.md) explains routing and memory.
+
+| Agent | Answers about |
+| --- | --- |
+| [post](agents/post/README.md) | Finding posts, what is trending, one post in full |
+| [recipe](agents/recipe/README.md) | New recipes |
+| [ingredient](agents/ingredient/README.md), [steps](agents/steps/README.md), [nutrition](agents/nutrition/README.md), [dietary](agents/dietary/README.md), [description](agents/description/README.md) | One part of a dish or a post |
+| [image](agents/image/README.md) | Posts that look like a photo |
+| [cart](agents/cart/README.md) | Reading, making, filling, renaming and deleting carts, and what a dish costs |
+| [credit](agents/credit/README.md) | XP, bread, streaks, and how to earn more |
+| [users](agents/users/README.md) | The leaderboard and ranks |
+| [memory](agents/memory/README.md) | Lasting facts about the user |
+
 ### `GET /health`
 
 Returns 200 `{"status": "ok"}`. It returns 503 with `draining` when AWS is about to reclaim the spot instance, or `llm_not_ready` when `LLM_HEALTH_URL` is set and does not answer.
@@ -151,7 +179,7 @@ dish name / image / video
 agents/image/media.py       an image is 1 frame, a video is up to 8 frames spread over its length
         |
         v
-agents/shared/context.py    Qwen looks at the input once and writes a RecipeContext
+agents/context/builder.py   Qwen looks at the input once and writes a RecipeContext
         |
         v
 agents/{ingredient,steps,dietary,nutrition,description}/generate.py
@@ -227,6 +255,10 @@ Optional:
 | `MEDIA_BUCKET` | Lets media be given as an S3 key. Needs AWS credentials. |
 | `LLM_BASE_URL` | Sends recipe generation and moderation to an OpenAI-compatible server such as vLLM. Live vision still uses the local model. |
 | `LLM_HEALTH_URL` | Makes `/health` also check that server |
+| `CHAT_DAILY_LIMIT` | Chat messages per user per day, 100 by default |
+| `SPEECH_MODEL` | Whisper model for voice messages, `openai/whisper-large-v3-turbo` by default. `SPEECH_MODEL_DEVICE` is `cuda` by default. |
+| `POLLY_REGION` | AWS region for spoken replies, `us-east-1` by default. It must have the neural voices. |
+| `PRICE_CURRENCY` | Currency of catalog prices, `USD` by default |
 | `INGREDIENT_CACHE_TTL` | Seconds to cache catalog matches, 300 by default. 0 turns it off. |
 | `WATCH_SPOT_INTERRUPTION` | Watch for AWS spot shutdowns. On by default in production. |
 
@@ -238,16 +270,28 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-This needs Python 3.11 or later. Run the recipe tests. They fake the model and the catalog, so they need no GPU, database or downloads:
+This needs Python 3.11 or later. Run the tests. They fake the models and the database, so they need no GPU or downloads:
 
 ```bash
-python -m unittest tests.test_generate -v
+python -m unittest tests.test_generate tests.test_chat
+```
+
+`tests/live_chat.py` talks to the real chat model and reads the real database, but saves nothing. Run it in the rebuilt container:
+
+```bash
+docker exec -i chefnex python - < tests/live_chat.py
 ```
 
 Run the server without Docker, which needs the database and the models. Set `HF_HOME` to a folder you can write to:
 
 ```bash
 python -m server
+```
+
+To chat with a running server in the terminal, signed in as one of your users (messages are saved to that account):
+
+```bash
+docker exec -it chefnex python chat_cli.py "<profile name>"
 ```
 
 `generate_cli.py` calls a running server. Use `--field steps` for one part, `--media <url>` for an image or video, and `--server <url>` for another server.
@@ -257,18 +301,23 @@ python -m server
 | Path | Contents |
 | --- | --- |
 | `server.py` | Starts the app, `/health`, spot shutdown watcher |
-| `chefnex_socket.py` | Socket.IO events |
+| `sockets/chefnex_socket.py` | Socket sign-in, shared by chat and scanning |
+| `sockets/image_socket.py` | Live scanning events |
 | `routes/` | HTTP routes, embeddings, catalog queries, feedback |
 | `agents/image/` | Live vision, media loading, moderation |
-| `agents/recipe.py` | Runs recipe generation |
-| `agents/shared/` | Recipe context, model calls, generator base class |
+| `sockets/chat_socket.py` | Chat events |
+| `agents/chat/` | The chat router, conversations and memory |
+| `agents/registry.py` | The list of agents the chat can use |
+| `agents/<name>/README.md` | What that agent can do, and when the chat uses it |
+| `agents/recipe/` | Runs recipe generation |
+| `agents/context/` | What agents share: base classes, recipe context, model calls |
 | `agents/<field>/generate.py` | One generator per recipe field |
 | `services/` | Database and S3 access |
 | `migrations/` | Database changes. Run them by hand with `psql`, before deploying. |
 | `schemas/` | Pydantic types. Not named `types`, which clashes with Python's own module. |
 | `deps/auth.py` | JWT and API key checks |
 
-To add a recipe field: write a `FieldGenerator` subclass, add it to the list in `agents/recipe.py`, and add the field to `schemas/generator.py`.
+To add a recipe field: write a `FieldGenerator` subclass, add it to the list in `agents/recipe/generate.py`, and add the field to `schemas/generator.py`.
 
 ## Deployment
 

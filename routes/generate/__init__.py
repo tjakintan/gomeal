@@ -12,7 +12,7 @@ from fastapi.encoders import jsonable_encoder
 
 from agents.image.media import MediaError
 from agents.recipe import RecipeGenerator
-from agents.shared.context import NoDishError
+from agents.context.builder import NoDishError
 from deps.auth import _user, _user_or_service
 from routes.feedback import save_generation_feedback
 from schemas import GenerateFeedbackRequest, GenerateRequest, GenerateResponse

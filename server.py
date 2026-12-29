@@ -13,16 +13,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from agents.chat import ChatAgent, ChatStore  # noqa: E402
+from agents.context.bedrock import BedrockChat  # noqa: E402
+from agents.ingredient import IngredientGenerator  # noqa: E402
 from agents.recipe import RecipeGenerator  # noqa: E402
-from agents.shared.bedrock import BedrockChat  # noqa: E402
-from chat_socket import register_chat  # noqa: E402
-from chefnex_socket import (  # noqa: E402  (after load_config has set the env)
-    _authenticated_sessions, _chefNex_sockets, _image_agent)
+from agents.registry import build_agents  # noqa: E402
+from sockets.chat_socket import register_chat  # noqa: E402
+from sockets.chefnex_socket import _authenticated_sessions, _chefNex_sockets  # noqa: E402
+# Loads the in-process models (OWLv2, CLIP, bge). This runs before uvicorn opens the port, so
+# the ALB sees "connection refused" (= unhealthy) until it's done.
+from sockets.image_socket import image_agent, register_images  # noqa: E402
 from routes.embed.text import generate_embeddings  # noqa: E402
 from routes.generate import generate_router  # noqa: E402
 from routes.moderation import moderation_router  # noqa: E402
 from schemas import GenerateRequest  # noqa: E402
 from services.db import query  # noqa: E402
+from services.speech import Transcriber  # noqa: E402
+from services.voice import Speaker  # noqa: E402
 
 PORT = settings.port
 
@@ -100,23 +106,22 @@ app.add_middleware(
 sio = socketio.AsyncServer(
     async_mode="asgi",
     cors_allowed_origins=CORS_ORIGINS,
-    max_http_buffer_size=2_000_000,  # JPEG frames; default is 1 MB
+    max_http_buffer_size=10_000_000,  # chat photos and short videos; default is 1 MB
 )
 
-# Loads the in-process models (OWLv2, CLIP, bge). This runs before uvicorn
-# opens the port, so the ALB sees "connection refused" (= unhealthy) until it's done.
 _chefNex_sockets(sio)
+register_images(sio, _authenticated_sessions)
 
 # moderation router
-app.include_router(moderation_router(_image_agent.ingredient_detector))
+app.include_router(moderation_router(image_agent.ingredient_detector))
 
 # recipe generation router
 app.include_router(generate_router(
-    _image_agent.ingredient_detector, _image_agent.ingredient_extractor))
+    image_agent.ingredient_detector, image_agent.ingredient_extractor))
 
 # chat: talks through Bedrock, and writes recipes there too, so the GPU stays free for scans
 _chat_recipes = RecipeGenerator(
-    _image_agent.ingredient_detector, _image_agent.ingredient_extractor, llm=BedrockChat())
+    image_agent.ingredient_detector, image_agent.ingredient_extractor, llm=BedrockChat())
 
 
 def _write_recipe(request: str):
@@ -124,10 +129,32 @@ def _write_recipe(request: str):
     return context.dish_name, fields
 
 
-register_chat(sio, _authenticated_sessions, ChatAgent(
-    ChatStore(query),
+def _write_field(request: str, field: str):
+    return _chat_recipes.generate(GenerateRequest(n=request, q=field))[1][field]
+
+
+def _find_prices(names: list[str]) -> dict[str, dict]:
+    found = image_agent.ingredient_extractor.extract_components(names)
+    return {name: IngredientGenerator._trusted(result["match"]) for name, result in found.items()}
+
+
+def _load_transcriber():
+    """Voice messages are an extra: without the model, everything else still works."""
+    try:
+        return Transcriber().transcribe
+    except Exception as exc:
+        print(f"[speech] voice messages are off: {type(exc).__name__}: {exc}")
+        return None
+
+
+register_chat(sio, _authenticated_sessions, ChatAgent(ChatStore(query), build_agents(
+    query,
     embed=lambda text: generate_embeddings([text])[0].tolist(),
-    write_recipe=_write_recipe))
+    write_recipe=_write_recipe,
+    write_field=_write_field,
+    find_prices=_find_prices,
+    similar_posts=lambda image: image_agent.similar_post_finder.find(image, limit=20)),
+    transcribe=_load_transcriber(), speak=Speaker().speak))
 
 
 socket_app = socketio.ASGIApp(sio, other_asgi_app=app)

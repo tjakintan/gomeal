@@ -1,4 +1,4 @@
-"""Writes to chefnex_feedback, which holds both kinds of feedback."""
+"""Writes to ai_feedback, which holds both kinds of feedback."""
 from typing import Any
 
 from psycopg2.extras import Json
@@ -22,12 +22,12 @@ def save(**values: Any) -> int:
               else "(user_sub, frame_id, field) WHERE item_id IS NULL")
     rows = query(
         f"""
-        INSERT INTO chefnex_feedback ({", ".join(COLUMNS)})
+        INSERT INTO ai_feedback ({", ".join(COLUMNS)})
         VALUES ({", ".join(["%s"] * len(COLUMNS))})
         ON CONFLICT {target}
         DO UPDATE SET rating     = EXCLUDED.rating,
                       reason     = EXCLUDED.reason,
-                      image_key  = COALESCE(EXCLUDED.image_key, chefnex_feedback.image_key),
+                      image_key  = COALESCE(EXCLUDED.image_key, ai_feedback.image_key),
                       created_at = CURRENT_TIMESTAMP
         RETURNING id
         """,

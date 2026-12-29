@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from agents.shared.base import FieldGenerator, PoorReply, parse_json
+from agents.context.base import FieldGenerator, PoorReply, parse_json
 from schemas import RecipeContext, StepData, StepTimer
 
 

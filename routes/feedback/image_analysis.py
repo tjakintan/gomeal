@@ -47,7 +47,7 @@ def save_feedback(
 def set_image_key(feedback_id: int, image_key: str) -> None:
     """Call after the S3 upload finishes so the DB write never waits on S3."""
     query(
-        "UPDATE chefnex_feedback SET image_key = %s WHERE id = %s",
+        "UPDATE ai_feedback SET image_key = %s WHERE id = %s",
         (image_key, feedback_id),
     )
 
@@ -56,7 +56,7 @@ def set_image_key(feedback_id: int, image_key: str) -> None:
 
 def get_user_vote(user_sub: str, frame_id: str, item_id: int) -> int | None:
     rows = query(
-        """SELECT rating FROM chefnex_feedback
+        """SELECT rating FROM ai_feedback
            WHERE user_sub = %s AND frame_id = %s AND item_id = %s""",
         (user_sub, frame_id, item_id),
     )
@@ -85,7 +85,7 @@ def get_ingredient_stats(ingredient_id: int) -> dict | None:
                COUNT(*)                           AS n,
                AVG((f.rating = -1)::int)::float   AS down_rate,
                COUNT(DISTINCT f.user_sub)         AS users
-        FROM chefnex_feedback f
+        FROM ai_feedback f
         JOIN ingredient i ON i.id = f.ingredient_id
         WHERE f.ingredient_id = %s
           AND f.created_at > NOW() - INTERVAL '90 days'
@@ -104,7 +104,7 @@ def get_worst_ingredients(min_users: int = 5, limit: int = 20) -> list[dict]:
                AVG((f.rating = -1)::int)::float   AS down_rate,
                COUNT(DISTINCT f.user_sub)         AS users,
                AVG(f.match_confidence)::float     AS avg_match_conf
-        FROM chefnex_feedback f
+        FROM ai_feedback f
         JOIN ingredient i ON i.id = f.ingredient_id
         WHERE f.created_at > NOW() - INTERVAL '90 days'
         GROUP BY i.id, i.name, i.category
@@ -121,7 +121,7 @@ def get_negative_frames(pipeline_version: str | None = None, limit: int = 100) -
         """
         SELECT id, frame_id, item_id, label, ingredient_id, reason,
                match_confidence, box_score, image_key, trace, pipeline_version
-        FROM chefnex_feedback
+        FROM ai_feedback
         WHERE kind = 'image_analysis'
           AND rating = -1
           AND image_key IS NOT NULL

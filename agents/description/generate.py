@@ -1,7 +1,7 @@
 """Write the short description shown with the recipe."""
 from __future__ import annotations
 
-from agents.shared.base import FieldGenerator, parse_json
+from agents.context.base import FieldGenerator, parse_json
 from schemas import RecipeContext
 
 

@@ -1,5 +1,8 @@
 """Shared Pydantic types. Not named "types": that would clash with Python's stdlib module."""
+from schemas.cart import Cart, CartItem, CostEstimate, EstimateItem
 from schemas.context import RecipeContext
+from schemas.credit import Credits, PostReward, Reward, Streak, StreakRewardGranted
+from schemas.feed import FeedActionCounts, FeedCard, FullPost, LeaderboardEntry
 from schemas.food import (
     DietaryData,
     Ingredient,
@@ -26,8 +29,16 @@ from schemas.moderator import (
 )
 
 __all__ = [
+    "Cart",
+    "CartItem",
+    "CostEstimate",
+    "Credits",
     "DietaryData",
+    "EstimateItem",
+    "FeedActionCounts",
+    "FeedCard",
     "Flag",
+    "FullPost",
     "GenerateFeedbackReason",
     "GenerateFeedbackRequest",
     "GenerateField",
@@ -37,13 +48,18 @@ __all__ = [
     "ImageFeedbackRequest",
     "Ingredient",
     "IngredientInput",
+    "LeaderboardEntry",
     "NutritionData",
     "PerServingNutrition",
     "PostImageContext",
     "PostImageRequest",
     "PostImageResponse",
+    "PostReward",
     "RecipeContext",
+    "Reward",
     "StepData",
     "StepTimer",
+    "Streak",
+    "StreakRewardGranted",
     "Unit",
 ]

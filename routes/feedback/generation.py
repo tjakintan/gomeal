@@ -34,7 +34,7 @@ def get_field_stats(pipeline_version: str | None = None) -> list[dict]:
         SELECT field, COUNT(*) AS n,
                AVG((rating = -1)::int)::float AS down_rate,
                COUNT(DISTINCT user_sub)       AS users
-        FROM chefnex_feedback
+        FROM ai_feedback
         WHERE kind = 'generation'
           AND created_at > NOW() - INTERVAL '90 days'
           AND (%s::text IS NULL OR pipeline_version = %s)
@@ -49,7 +49,7 @@ def get_negative_generations(field: str | None = None, limit: int = 100) -> list
     return query(
         """
         SELECT id, frame_id AS generation_id, field, reason, trace, pipeline_version
-        FROM chefnex_feedback
+        FROM ai_feedback
         WHERE kind = 'generation'
           AND rating = -1
           AND (%s::text IS NULL OR field = %s)

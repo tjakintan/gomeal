@@ -15,9 +15,9 @@ from agents.dietary import DietaryGenerator
 from agents.image.media import load_media
 from agents.ingredient.generate import IngredientGenerator
 from agents.nutrition import NutritionGenerator
-from agents.shared.base import FieldGenerator, generate_fields
-from agents.shared.context import ContextBuilder
-from agents.shared.llm import QwenChat
+from agents.context.base import FieldGenerator, generate_fields
+from agents.context.builder import ContextBuilder
+from agents.context.llm import QwenChat
 from agents.steps import StepsGenerator
 from schemas import GenerateRequest, RecipeContext
 

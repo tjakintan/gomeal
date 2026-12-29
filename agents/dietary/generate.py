@@ -1,7 +1,7 @@
 """Decide which diets the recipe suits. A label is a promise, so doubt means false."""
 from __future__ import annotations
 
-from agents.shared.base import FieldGenerator, parse_json
+from agents.context.base import FieldGenerator, parse_json
 from schemas import DietaryData, RecipeContext
 
 

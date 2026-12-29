@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pillow_heif import register_heif_opener
+
+register_heif_opener()  # iPhone photos, which the app often uploads named .jpg
 
 MAX_MEDIA_BYTES = 100 * 1024 * 1024
 MAX_IMAGE_SIZE = 768
