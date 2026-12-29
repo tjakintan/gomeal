@@ -151,7 +151,7 @@ socket.on("chat_posts", ({ posts }) => {});       // a card, here FeedCards
 socket.on("chat_done", ({ conversation_id, message_id }) => {});
 ```
 
-Leave out `conversation_id` to start a conversation. A message can hold a photo or a video. For a voice message, send the audio file as `chat_transcribe {audio}` and then the text it returns as `chat_message`. In a spoken conversation, add a `personality` to the message, and get the reply as an mp3 with `chat_speak {message_id, voice}`. That uses Amazon Polly and needs the `polly:SynthesizeSpeech` permission. `chat_rate {message_id, rating}` saves a 👍 (`1`) or 👎 (`-1`) in `ai_messages.rating`, and `0` takes it back. [`chat_socket.py`](sockets/chat_socket.py) lists every event, and [`agents/chat/README.md`](agents/chat/README.md) explains routing and memory.
+Leave out `conversation_id` to start a conversation. A message can hold a photo or a video. For a voice message, send the audio file as `chat_transcribe {audio}` and then the text it returns as `chat_message`. In a spoken conversation, add a `personality` to the message, and get the reply as an mp3 with `chat_speak {message_id, voice}`. That uses Amazon Polly and needs the `polly:SynthesizeSpeech` permission. `chat_rate {message_id, rating}` saves a 👍 (`1`) or 👎 (`-1`) in `ai_messages.rating`, and `0` takes it back. `chat_delete {conversation_id}` deletes a conversation for good. [`chat_socket.py`](sockets/chat_socket.py) lists every event, and [`agents/chat/README.md`](agents/chat/README.md) explains routing and memory.
 
 | Agent | Answers about |
 | --- | --- |

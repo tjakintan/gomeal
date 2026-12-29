@@ -13,6 +13,8 @@ App sends:     chat_message {text?, conversation_id?, media? | media_url?, post_
                chat_rate {message_id, rating}  -> {ok}. rating is 1 or -1, and 0 takes it back.
                message_id is a reply's, from chat_done or chat_open
                chat_history {}  -> {conversations: [{id, title, updated_at}]}, newest first
+               chat_delete {conversation_id}  -> {ok}. Deletes it for good, with its messages.
+               Errors: conversation_not_found, still_replying
                chat_open {conversation_id}  -> {messages: [{id, role, content, created_at,
                media, media_url, rating, cards: [{event, data}]}]}, where cards are the events below
                media is the raw bytes of one photo or video, for small files: the whole message
@@ -206,6 +208,20 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
             return {"error": "unauthorized_access"}
         return {"conversations": await asyncio.to_thread(
             agent.store.conversations, str(user["sub"]))}
+
+    @sio.on("chat_delete")
+    async def chat_delete(sid, data):
+        user = sessions.get(sid)
+        if not user:
+            return {"error": "unauthorized_access"}
+        if not isinstance(data, dict) or not isinstance(data.get("conversation_id"), str):
+            return {"error": "bad_message"}
+        sub = str(user["sub"])
+        if sub in busy:  # the reply still has to be saved, maybe in this conversation
+            return {"error": "still_replying"}
+        ok = await asyncio.to_thread(
+            agent.store.delete_conversation, sub, data["conversation_id"])
+        return {"ok": True} if ok else {"error": "conversation_not_found"}
 
     @sio.on("chat_open")
     async def chat_open(sid, data):

@@ -1001,6 +1001,12 @@ class StoreTest(unittest.TestCase):
         FeedCard.model_validate(_card({**empty, "id": 1, "user_sub": "ann", "dish_name": "Rice",
                                        "num_ingredients": 0}))
 
+    def test_deleting_is_only_for_the_users_own_chats(self):
+        self.assertFalse(self.store.delete_conversation("bob", "c1"))
+        sql, params = self.query.call_args.args
+        self.assertIn("user_sub = %s", sql)
+        self.assertEqual(params, ("c1", "bob"))
+
     def test_rating_is_only_for_the_users_own_replies(self):
         self.assertFalse(self.store.rate_message("bob", "m1", 1))
         sql, params = self.query.call_args.args
@@ -1272,6 +1278,28 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
         for bad in ("pirate", 5, ["kids"]):
             self.assertEqual(await self.send("s3", {"text": "hey", "personality": bad}),
                              {"error": "bad_message"})
+
+    async def test_delete(self):
+        delete, event = self.agent.store.delete_conversation, "chat_delete"
+        delete.return_value = True
+        self.assertEqual(await self.send("s1", {"conversation_id": "c1"}, event), {"ok": True})
+        delete.assert_called_once_with("ann", "c1")
+        delete.return_value = False
+        self.assertEqual(await self.send("s3", {"conversation_id": "c1"}, event),
+                         {"error": "conversation_not_found"})
+        for bad in (None, {}, {"conversation_id": 1}):
+            self.assertEqual(await self.send("s1", bad, event), {"error": "bad_message"})
+        self.assertEqual(await self.send("nobody", {"conversation_id": "c1"}, event),
+                         {"error": "unauthorized_access"})
+
+    async def test_delete_waits_for_the_reply(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.agent.run.side_effect = lambda *args: gate.wait(5) and None
+        await self.send("s1", {"text": "hey"})
+        self.assertEqual(await self.send("s2", {"conversation_id": "c1"}, "chat_delete"),
+                         {"error": "still_replying"})
+        self.agent.store.delete_conversation.assert_not_called()
 
     async def test_rate(self):
         message, rate = "6f1c1f0e-0000-4000-8000-000000000001", self.agent.store.rate_message

@@ -62,11 +62,16 @@ class ChatStore(Store):
                   (post_id, conversation_id))
 
     # ---------------------------------------------------------------- chat history in the app
-    def conversations(self, sub: str, limit: int = 30) -> list[dict]:
+    def conversations(self, sub: str, limit: int = 200) -> list[dict]:
         rows = self._run("SELECT id::text, title, updated_at FROM ai_conversations c "
                          "WHERE user_sub = %s AND EXISTS (SELECT 1 FROM ai_messages m "
                          "WHERE m.conversation_id = c.id) ORDER BY updated_at DESC LIMIT %s", (sub, limit))
         return [{**r, "updated_at": r["updated_at"].isoformat()} for r in rows]
+
+    def delete_conversation(self, sub: str, conversation_id: str) -> bool:
+        """For good, with its messages."""
+        return bool(self._run("DELETE FROM ai_conversations WHERE id::text = %s AND user_sub = %s "
+                              "RETURNING id", (conversation_id, sub)))
 
     def open_history(self, sub: str, conversation_id: str, limit: int = 100) -> list[dict] | None:
         """The last messages with their cards as the live events sent them, or None when the
