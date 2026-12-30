@@ -26,7 +26,7 @@ FIELD_AGENTS = (IngredientAgent, StepsAgent, NutritionAgent, DietaryAgent, Descr
 def build_agents(query, *, embed, write_recipe, write_field, find_prices, similar_posts) -> list[Agent]:
     """query: services.db.query. The rest are described where each agent takes them."""
     posts = PostStore(query)
-    post_agent = PostAgent(posts, embed)
+    post_agent = PostAgent(posts, embed, find_prices)
     return [
         post_agent,
         RecipeAgent(RecipeStore(query), write_recipe),

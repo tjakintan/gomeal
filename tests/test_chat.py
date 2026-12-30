@@ -39,7 +39,7 @@ from agents.credit.agent import CreditAgent
 from agents.image import media
 from agents.image.agent import ImageAgent
 from agents.memory.agent import MemoryAgent
-from agents.post.agent import PostAgent
+from agents.post.agent import PostAgent, amount, health_notes
 from agents.post.store import PostStore, _card, _category, _video, nutrition_data
 from agents.recipe.agent import RecipeAgent, to_row
 from agents.registry import FIELD_AGENTS, build_agents
@@ -263,7 +263,7 @@ class ChatCase(unittest.TestCase):
     media_files = None
 
     def agent(self):
-        posts = PostAgent(self.store, self.embed)
+        posts = PostAgent(self.store, self.embed, self.find_prices)
         return ChatAgent(self.store, [
             posts, RecipeAgent(self.store, self.write_recipe),
             *(agent(self.store, self.write_field) for agent in FIELD_AGENTS),
@@ -774,6 +774,49 @@ class SearchTest(ChatCase):
         self.chat("tell me about it", uses(("get_post", {"post_id": 4})), says("Quick."))
         self.assertEqual(self.store.active, 4)
         self.assertEqual(self.sent("chat_post")[0]["post"]["post_id"], 4)
+
+
+    def test_analyzing_the_open_post(self):
+        self.store.posts = [post(4, ingredients=[
+            {"name": "Rice", "quantity": 200, "unit": "g"}, {"name": "chicken", "quantity": "300", "unit": "g"},
+            {"name": "salt", "quantity": None, "unit": "to taste"}])]
+        self.store.facts = [{"kind": "allergy", "value": "chicken"}]
+        self.chat("analyze this dish", uses(("post_analyze", {})), says("Tasty."), post_id=4)
+        result = self.result()
+        self.assertEqual((result["cost"]["total"], result["cost"]["per_serving"]), (13.16, 6.58))
+        self.assertEqual(result["cost"]["without_a_price"], ["salt"])
+        self.assertEqual(result["steps"], ["Cook the chicken to 74 C."])
+        self.assertIn("chicken", str(result["allergen_warning"]))
+        self.assertEqual(self.sent("chat_post"), [])    # they are looking at it
+        self.assertEqual(self.store.active, 4)
+
+    def test_analyzing_another_post_shows_it(self):
+        self.store.posts = [post(4), post(5)]
+        self.chat("analyze the other one", uses(("post_analyze", {"post_id": 5})), says("Ok."), post_id=4)
+        self.assertEqual(self.sent("chat_post")[0]["post"]["post_id"], 5)
+        self.assertEqual(self.result()["cost"], "not known for this post")  # no amounts
+        self.chat("analyze it", uses(("post_analyze", {"post_id": 99})), says("Gone."))
+        self.assertEqual(self.tool_results()[0]["status"], "error")
+
+    def test_analysis_goes_on_without_prices_or_nutrition(self):
+        self.store.posts = [post(4, ingredients=[{"name": "rice", "quantity": 1, "unit": "cup"}])]
+        full = self.store.full_post
+        self.store.full_post = lambda *args: {**full(*args), "nutrition": nutrition_data(None)}
+        self.find_prices.side_effect = RuntimeError("database")
+        with mock.patch("builtins.print"):
+            self.chat("analyze this dish", uses(("post_analyze", {})), says("Ok."), post_id=4)
+        result = self.result()
+        self.assertIsNone(result["nutrition"])
+        self.assertEqual((result["health"], result["cost"]), ("not known for this post",) * 2)
+
+    def test_amounts_and_health(self):
+        for item, expected in (((2, "Tbsp"), (30, "ml")), ((1.5, "cups"), (360, "ml")), ((3, None), (3, "")),
+                               ((2, "pieces"), (2, "piece")), ((1, "pinch"), None), ((0, "g"), None),
+                               (("some", "g"), None)):
+            with self.subTest(item=item):
+                self.assertEqual(amount({"quantity": item[0], "unit": item[1]}), expected)
+        self.assertEqual(health_notes({"protein_g": 30, "sodium_mg": 900, "fiber_g": 1}),
+                         ["high in protein", "high in sodium"])
 
 
 # ------------------------------------------------------------ generate_recipe

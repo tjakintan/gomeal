@@ -3,19 +3,46 @@ from __future__ import annotations
 
 from typing import Callable
 
+from agents.cart.agent import CURRENCY, GRAMS, line_price
 from agents.context.agent import (
     ALLERGIES, DIETS, Action, Agent, Turn, int_arg, strings, text_arg)
 from agents.context.allergens import matches
 
 DIET_FILTER = {"type": "array", "items": {"type": "string", "enum": DIETS}}
+OPEN_POST = {"type": "integer", "description": "A post that a tool returned. Leave it out for the "
+             "post the user has open"}
+
+# Per serving. A fifth of the FDA's daily value counts as high.
+HEALTH = (("protein_g", 10, "high in protein"), ("fiber_g", 5.6, "high in fiber"),
+          ("saturated_fat_g", 4, "high in saturated fat"), ("sodium_mg", 460, "high in sodium"),
+          ("cholesterol_mg", 60, "high in cholesterol"))
+SPOONS = {"tsp": 5, "teaspoon": 5, "tbsp": 15, "tablespoon": 15, "cup": 240}  # in ml, as on the labels
+
+
+def health_notes(per_serving: dict) -> list[str]:
+    return [note for key, high, note in HEALTH if (per_serving.get(key) or 0) >= high]
+
+
+def amount(ingredient: dict) -> tuple[float, str] | None:
+    """How much of it, in a unit that line_price knows. None when that cannot be told."""
+    try:
+        quantity = float(ingredient.get("quantity"))
+    except (TypeError, ValueError):
+        return None
+    unit = str(ingredient.get("unit") or "").strip().lower()
+    unit = unit if unit in GRAMS or unit in SPOONS else unit.removesuffix("s")
+    if unit in SPOONS:
+        quantity, unit = quantity * SPOONS[unit], "ml"
+    return (quantity, unit) if unit in GRAMS and 0 < quantity <= 100_000 else None
 
 
 class PostAgent(Agent):
     NAME = "post"
 
-    def __init__(self, store, embed: Callable[[str], list[float]]) -> None:
-        """store: PostStore. embed: text -> 768 floats."""
-        self.store, self.embed = store, embed
+    def __init__(self, store, embed: Callable[[str], list[float]],
+                 find_prices: Callable[[list[str]], dict[str, dict]]) -> None:
+        """store: PostStore. embed: text -> 768 floats. find_prices: as in CartAgent."""
+        self.store, self.embed, self.find_prices = store, embed, find_prices
 
     def actions(self) -> list[Action]:
         return [
@@ -28,9 +55,10 @@ class PostAgent(Agent):
                        "diets": DIET_FILTER, "allergies": ALLERGIES}),
             Action("get_post", "Read one post in full: ingredients, steps, nutrition and cook. It "
                    "becomes the post the conversation is about.", self.read, {
-                       "post_id": {"type": "integer", "description": "A post that a tool returned. "
-                                   "Leave it out for the post the user has open"},
-                       "allergies": ALLERGIES}),
+                       "post_id": OPEN_POST, "allergies": ALLERGIES}),
+            Action("post_analyze", "Read one post in full, with what it means for health and what "
+                   "it costs to make. For an overview or an opinion of a dish.", self.analyze, {
+                       "post_id": OPEN_POST, "allergies": ALLERGIES}),
         ]
 
     def search(self, args: dict, turn: Turn) -> dict:
@@ -81,6 +109,49 @@ class PostAgent(Agent):
         return {"posts": results}
 
     def read(self, args: dict, turn: Turn) -> dict:
+        post, result = self._open(args, turn)
+        turn.show("chat_post", {"post": post["card"]})
+        return result
+
+    def analyze(self, args: dict, turn: Turn) -> dict:
+        looking_at = turn.post_id
+        post, result = self._open(args, turn)
+        if turn.post_id != looking_at:      # the user already sees the post they have open
+            turn.show("chat_post", {"post": post["card"]})
+        per_serving = post["nutrition"]["per_serving"]
+        known = per_serving["calories"] > 0
+        if not known:       # zeros would read as a dish without calories
+            result["nutrition"] = None
+        result["health"] = health_notes(per_serving) if known else "not known for this post"
+        result["cost"] = self._cost(post) or "not known for this post"
+        return result
+
+    def _cost(self, post: dict) -> dict | None:
+        """At catalog prices, for the amounts used. None when too little of the dish has a price."""
+        items = [i for i in post["ingredients"] if isinstance(i, dict) and i.get("name")]
+        names = list(dict.fromkeys(str(i["name"]).strip().lower() for i in items))
+        try:
+            found = self.find_prices(names) if names else {}
+        except Exception as exc:    # the rest of the analysis is still worth having
+            print(f"[post] prices unavailable: {type(exc).__name__}: {exc}")
+            return None
+        total, missing = 0.0, []
+        for item in items:
+            much = amount(item)
+            price = (found.get(str(item["name"]).strip().lower()) or {}).get("price")
+            if much is None or price is None:
+                missing.append(str(item["name"])[:60])
+            else:
+                total += line_price(float(price), *much)
+        if not items or len(missing) * 2 > len(items):
+            return None
+        servings = post["nutrition"]["servings"]
+        return {"total": round(total, 2), "currency": CURRENCY,
+                "per_serving": round(total / servings, 2) if servings else None,
+                "without_a_price": missing, "note": "estimate for the amounts used, not whole packs"}
+
+    def _open(self, args: dict, turn: Turn) -> tuple[dict, dict]:
+        """The post, and what the model gets to know about it."""
         post_id = args.get("post_id") if type(args.get("post_id")) is int else turn.post_id
         if post_id is None:
             raise ValueError("no post is open, so post_id is required")
@@ -89,7 +160,6 @@ class PostAgent(Agent):
         if not post:
             raise ValueError("there is no such post")
         turn.post_id = post_id
-        turn.show("chat_post", {"post": post["card"]})
         names = [str(i.get("name") or "") for i in post["ingredients"] if isinstance(i, dict)]
         result = {
             "id": post_id, "cook": post["profile_name"],
@@ -104,4 +174,4 @@ class PostAgent(Agent):
         if turn.allergies:
             result["allergen_warning"] = (matches([post["dish_name"] or "", *names], terms)
                                           or "no match found, which does not mean safe")
-        return result
+        return post, result

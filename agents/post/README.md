@@ -6,6 +6,11 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 - When someone wants ideas or a dish, call search_posts first: it finds real dishes from cooks on
   the app. Say why they fit. For what is popular or trending, call get_trending_posts.
 - To answer questions about one post, such as its steps or whether it suits them, call get_post.
+- When they ask you to analyze a post, or what you think of it, call post_analyze. Unless your reply
+  is read out loud, answer in three to five short lines that each start with "• ": what the dish is
+  and why it is good, how healthy it is, what it costs, and one tip or swap that fits what you know
+  about the user. Start with the allergen warning when there is a match. Say that numbers are
+  estimates, and leave out what is not known.
 
 ## Actions
 
@@ -14,6 +19,7 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 | `search_posts` | Finds posts by meaning, with diet and allergy filters | `chat_posts` |
 | `get_trending_posts` | The posts people act on most, newest actions counting more | `chat_posts` |
 | `get_post` | One post in full. It becomes the conversation's open post | `chat_post` |
+| `post_analyze` | The same, with health notes and the cost | `chat_post`, unless the user has that post open |
 
 ## Cards
 
@@ -22,6 +28,12 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 - `chat_post`: `{ post: FullPost }`.
 
 `FeedCard` and `FullPost` are in [`schemas/feed.py`](../../schemas/feed.py) and match the app's types.
+
+## Analysis
+
+- Health notes come from the post's own nutrition, per serving. High is 20% of the FDA's daily value.
+- The cost uses catalog prices, as carts do. It is left out when over half of the ingredients have no
+  price or no amount that can be converted.
 
 ## Rules
 

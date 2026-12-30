@@ -224,7 +224,8 @@ SCENARIOS = [
         ("how many calories does it have?", {
             # A post without nutrition may be estimated, if the reply says so.
             "same post": lambda r: r.cards.get("chat_recipe_part", {}).get("source", "post") == "post"
-            or r.says("estimate")})]),
+            or r.says("estimate")}),
+        ("analyze this dish", {**used("post_analyze"), "in short lines": lambda r: r.text.count("•") >= 3})]),
     ("cart", [], [("what's in my cart?", used("get_cart", "chat_carts"))]),
     ("make a cart", [], [
         ("can you make me a cart with the ingredients for vodka pasta?", {
