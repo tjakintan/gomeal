@@ -1,6 +1,7 @@
 """Finds GoMeal posts and shows them as the app's feed cards."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import Callable
 
 from agents.cart.agent import CURRENCY, GRAMS, line_price
@@ -50,6 +51,11 @@ class PostAgent(Agent):
             Action("search_posts", "Find real dishes that cooks posted.", self.search, {
                 "query": {"type": "string", "description": "The dish, ingredients or craving"},
                 "diets": DIET_FILTER, "allergies": ALLERGIES}, ["query"]),
+            Action("search_analyze", "Find dishes for a search and what they have in common. For an "
+                   "overview of what cooks make with an ingredient, or of a kind of dish.",
+                   self.search_analyze, {
+                       "query": {"type": "string", "description": "What was searched for"},
+                       "diets": DIET_FILTER, "allergies": ALLERGIES}, ["query"]),
             Action("get_trending_posts", "The posts people are loving, cooking and sharing now.",
                    self.trending, {
                        "limit": {"type": "integer", "description": "1 to 10, normally 5"},
@@ -69,6 +75,13 @@ class PostAgent(Agent):
         tags, terms = turn.add_allergies(strings(args.get("allergies")))
         return self._show(turn, self.store.search_posts(
             turn.sub, self.embed(query), tags, terms, self._diets(args)))
+
+    def search_analyze(self, args: dict, turn: Turn) -> dict:
+        posts = self.search(args, turn)["posts"]
+        names = Counter(n for p in posts for n in {i.strip().lower() for i in p["ingredients"]} if n)
+        return {"posts": posts,
+                "common_ingredients": [n for n, count in names.most_common(6) if count > 1],
+                "difficulties": dict(Counter(p["difficulty"] for p in posts if p["difficulty"]))}
 
     def trending(self, args: dict, turn: Turn) -> dict:
         tags, terms = turn.add_allergies(strings(args.get("allergies")))

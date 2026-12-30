@@ -5,6 +5,8 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 ## When to use
 - When someone wants ideas or a dish, call search_posts first: it finds real dishes from cooks on
   the app. Say why they fit. For what is popular or trending, call get_trending_posts.
+- When they want an overview, such as what cooks make with eggs, call search_analyze instead of
+  search_posts. Say what the dishes have in common and point out one or two.
 - To answer questions about one post, such as its steps or whether it suits them, call get_post.
 - When they ask you to analyze a post, or what you think of it, call post_analyze. Unless your reply
   is read out loud, answer in three to five short lines that each start with "• ": what the dish is
@@ -17,6 +19,7 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 | Action | What it does | Card the app gets |
 | --- | --- | --- |
 | `search_posts` | Finds posts by meaning, with diet and allergy filters | `chat_posts` |
+| `search_analyze` | The same search, with what the dishes have in common | `chat_posts` |
 | `get_trending_posts` | The posts people act on most, newest actions counting more | `chat_posts` |
 | `get_post` | One post in full. It becomes the conversation's open post | `chat_post` |
 | `post_analyze` | The same, with health notes and the cost | `chat_post`, unless the user has that post open |
@@ -28,6 +31,13 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 - `chat_post`: `{ post: FullPost }`.
 
 `FeedCard` and `FullPost` are in [`schemas/feed.py`](../../schemas/feed.py) and match the app's types.
+
+## The overview in the search screen
+
+`search_analyze` is also a socket event. `ChatAgent.overview` runs the action and has the model write a
+few lines about it, without a conversation. Only when the user rates it or asks a follow-up question
+does `keep_overview` save it as one. Its links look like `[Jollof rice](post:12)`, and only lead to
+posts that the search found.
 
 ## Analysis
 

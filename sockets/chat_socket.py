@@ -10,6 +10,11 @@ App sends:     chat_message {text?, conversation_id?, media? | media_url?, post_
                chat_speak {message_id, voice}  -> {audio}, an mp3 of that reply. voice is one of
                VOICES in services/voice.py. Errors: not_found, bad_voice, nothing_to_say,
                daily_limit, still_speaking, voice_unavailable, speak_failed
+               search_analyze {query}  -> {id, query, text}, the overview in the search screen. text
+               is empty when the search is not about food. It can hold **bold** and links to
+               posts: [Jollof rice](post:12). Errors: daily_limit, overview_failed
+               search_keep {id}  -> {conversation_id, message_id}. Saves an overview as a
+               conversation, for chat_rate or a follow-up chat_message. Errors: not_found
                chat_rate {message_id, rating}  -> {ok}. rating is 1 or -1, and 0 takes it back.
                message_id is a reply's, from chat_done or chat_open
                chat_history {}  -> {conversations: [{id, title, updated_at}]}, newest first
@@ -221,6 +226,29 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
             return {"error": "speak_failed"}
         finally:
             speaking.discard(sub)
+
+    async def overview(sid, work, value):
+        """The two search events: one text in, a dict out."""
+        user = sessions.get(sid)
+        if not user:
+            return {"error": "unauthorized_access"}
+        if not isinstance(value, str):
+            return {"error": "bad_message"}
+        try:
+            return await asyncio.to_thread(work, str(user["sub"]), value)
+        except ChatError as exc:
+            return {"error": str(exc)}
+        except Exception as exc:
+            print(f"[chat] overview error user={user['sub']}: {type(exc).__name__}: {exc}")
+            return {"error": "overview_failed"}
+
+    @sio.on("search_analyze")
+    async def search_analyze(sid, data):
+        return await overview(sid, agent.overview, data.get("query") if isinstance(data, dict) else None)
+
+    @sio.on("search_keep")
+    async def search_keep(sid, data):
+        return await overview(sid, agent.keep_overview, data.get("id") if isinstance(data, dict) else None)
 
     @sio.on("chat_rate")
     async def chat_rate(sid, data):

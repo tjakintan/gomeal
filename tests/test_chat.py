@@ -776,6 +776,42 @@ class SearchTest(ChatCase):
         self.assertEqual(self.sent("chat_post")[0]["post"]["post_id"], 4)
 
 
+    def test_overview_of_a_search(self):
+        self.store.posts = [post(1), post(2)]
+        self.store.facts = [{"kind": "allergy", "value": "peanut"}]
+        self.bedrock = FakeBedrock(says("Eggs are great.\n**On the app**\n• [Pasta](post:1) and "
+                                        "[Fake](post:9) or [Bad](https://x.y)"))
+        agent = self.agent()
+        shown = agent.overview("ann", "  eggs ")
+        self.assertEqual(shown["query"], "eggs")
+        self.assertIn("[Pasta](post:1) and Fake or Bad", shown["text"])
+        self.assertIn("peanut", self.store.searches[0]["terms"])    # as in every search
+        asked = json.loads(self.bedrock.requests[0]["messages"][0]["content"][0]["text"])
+        self.assertEqual(asked["found"]["common_ingredients"], ["chicken"])
+        self.assertEqual(agent.overview("ann", "Eggs"), shown)      # without asking the model
+        self.assertEqual(self.store.messages, [])
+
+        saved = agent.keep_overview("ann", shown["id"])
+        self.assertEqual(agent.keep_overview("ann", shown["id"]), saved)
+        self.assertEqual([m[1:3] for m in self.store.messages], [("user", "eggs"), ("assistant", shown["text"])])
+        for sub, overview_id in (("bob", shown["id"]), ("ann", "nope")):
+            with self.assertRaisesRegex(ChatError, "not_found"):
+                agent.keep_overview(sub, overview_id)
+
+    def test_overview_that_is_not_written(self):
+        self.bedrock = FakeBedrock(says("NONE"), says("cut off", stop="max_tokens"))
+        agent = self.agent()
+        nothing = agent.overview("ann", "tife akintan")
+        self.assertEqual(nothing["text"], "")
+        for query, code in (("eggs", "overview_failed"), ("e ", "bad_message")):
+            with self.assertRaisesRegex(ChatError, code):
+                agent.overview("ann", query)
+        with self.assertRaisesRegex(ChatError, "not_found"):
+            agent.keep_overview("ann", nothing["id"])
+        agent._overviews_written["ann"] = DAILY_LIMIT
+        with self.assertRaisesRegex(ChatError, "daily_limit"):
+            agent.overview("ann", "rice")
+
     def test_analyzing_the_open_post(self):
         self.store.posts = [post(4, ingredients=[
             {"name": "Rice", "quantity": 200, "unit": "g"}, {"name": "chicken", "quantity": "300", "unit": "g"},
@@ -1475,6 +1511,19 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
                 ("s1", "chat_audio_done", {"id": "r1", "error": code})])
         for bad in ("Ruth", {}, {"id": "", "voice": "Ruth"}, {"id": "x" * 65, "voice": "Ruth"}, {"id": "r1", "voice": 1}):
             self.assertEqual(await self.send("s3", {"text": "hey", "speech": bad}), {"error": "bad_message"})
+
+    async def test_search_overview(self):
+        for event, field, work in (("search_analyze", "query", self.agent.overview),
+                                   ("search_keep", "id", self.agent.keep_overview)):
+            work.return_value = {"id": "o1"}
+            self.assertEqual(await self.send("s1", {field: "eggs"}, event), {"id": "o1"})
+            work.assert_called_once_with("ann", "eggs")
+            for bad in (None, {}, {field: 5}):
+                self.assertEqual(await self.send("s1", bad, event), {"error": "bad_message"})
+            self.assertEqual(await self.send("nobody", {field: "eggs"}, event), {"error": "unauthorized_access"})
+            for error, code in ((ChatError("not_found"), "not_found"), (RuntimeError("aws"), "overview_failed")):
+                work.side_effect = error
+                self.assertEqual(await self.send("s1", {field: "eggs"}, event), {"error": code})
 
     async def test_personality(self):
         self.assertEqual(await self.send("s1", {"text": "hey", "personality": "kids"}), {"ok": True})
