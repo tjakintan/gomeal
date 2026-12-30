@@ -65,7 +65,7 @@ class Transcriber:
         print(f"[speech] Loaded {MODEL} on {self.device}")
 
     def transcribe(self, data: bytes) -> str:
-        """The words in an audio file, in the language that was spoken."""
+        """The words in an audio file, always heard as English."""
         import torch
 
         audio = decode_audio(data)
@@ -78,7 +78,7 @@ class Transcriber:
             truncation=False, return_attention_mask=True).to(self.device, self.dtype)
         with self.lock, torch.inference_mode():
             tokens = self.model.generate(
-                **inputs, task="transcribe", return_timestamps=True,
+                **inputs, language="en", task="transcribe", return_timestamps=True,
                 temperature=(0.0, 0.2, 0.4), compression_ratio_threshold=1.35,
                 logprob_threshold=-1.0, no_speech_threshold=0.6)
         text = self.processor.batch_decode(tokens, skip_special_tokens=True)[0].strip()

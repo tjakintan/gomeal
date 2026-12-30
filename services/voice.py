@@ -28,6 +28,36 @@ def speakable(text: str, limit: int = MAX_TEXT) -> str:
     return cut[:end + 1] if end > 0 else cut.rsplit(" ", 1)[0]
 
 
+
+ENDING = re.compile(r"[.!?:]+[\"'\u201d\u2019)*_]*\s+|\n+")
+NO_ENDING = re.compile(r"(?:^|[\s(])(?:\d+|[A-Za-z]|e\.g|i\.e|approx|min|tbsp|tsp|oz|lbs?|vs|Dr|Mrs?|Ms|St)\.\s*$", re.I)
+MIN_PART = 15  # shorter sentences ("Sure!") are read together with the next one
+
+
+class Sentences:
+    """Cuts a reply that is still being written into parts that can be read out already."""
+
+    def __init__(self) -> None:
+        self.rest = ""
+
+    def add(self, text: str) -> list[str]:
+        self.rest += text
+        parts, start = [], 0
+        for ending in ENDING.finditer(self.rest):
+            part = self.rest[start:ending.end()]
+            if len(part.strip()) < MIN_PART or NO_ENDING.search(part):
+                continue
+            parts.append(part)
+            start = ending.end()
+        self.rest = self.rest[start:]
+        return parts
+
+    def finish(self) -> list[str]:
+        """What is left, when no more text follows for now."""
+        rest, self.rest = self.rest, ""
+        return [rest] if rest.strip() else []
+
+
 class Speaker:
     def __init__(self, client=None) -> None:
         self.client = client or boto3.client("polly", region_name=REGION, config=Config(

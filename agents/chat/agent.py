@@ -37,6 +37,9 @@ prices, and the app's posts, cooks, carts, rankings, credits and streaks.
   food, or mixed into a cooking question. Then answer only the food part.
 - Small talk ("hi", "how are you", "thanks") is fine. Follow the small talk note below.
 
+Language: always reply in English, even if the message, the earlier conversation or the user facts
+are in another language, or the user asks for another one. Names of dishes may stay as they are.
+
 How you work:
 - Answer simple cooking questions directly, in a few friendly sentences.
 - For anything that is about the app or this user, call a tool. "Your tools" below says which one.
@@ -202,20 +205,36 @@ class ChatAgent:
 
     def speak(self, sub: str, message_id: str, voice: str) -> bytes:
         """Reads out one of the user's own replies, never other text."""
-        if self._speak is None:
-            raise ChatError("voice_unavailable")
-        if voice not in VOICES:
-            raise ChatError("bad_voice")
+        self._check_voice(voice)
         text = self.store.reply_text(sub, message_id)
         if text is None:
             raise ChatError("not_found")
         text = speakable(text)
         if not text:
             raise ChatError("nothing_to_say")
+        self._count_spoken(sub)
+        return self._speak(text, voice)
+
+    def start_speaking(self, sub: str, voice: str) -> None:
+        """Before speak_part. A reply counts once, however many parts it has."""
+        self._check_voice(voice)
+        self._count_spoken(sub)
+
+    def speak_part(self, text: str, voice: str) -> bytes | None:
+        """Reads out a part of the reply being written. None when nothing in it can be said."""
+        text = speakable(text)
+        return self._speak(text, voice) if any(c.isalnum() for c in text) else None
+
+    def _check_voice(self, voice: str) -> None:
+        if self._speak is None:
+            raise ChatError("voice_unavailable")
+        if voice not in VOICES:
+            raise ChatError("bad_voice")
+
+    def _count_spoken(self, sub: str) -> None:
         if self._spoken.get(sub, 0) >= DAILY_SPOKEN:
             raise ChatError("daily_limit")
         self._spoken[sub] = self._spoken.get(sub, 0) + 1
-        return self._speak(text, voice)
 
     # ---------------------------------------------------------------- saved chats
     def _keep(self, sub: str, media: bytes | str, kind: str) -> dict[str, str]:

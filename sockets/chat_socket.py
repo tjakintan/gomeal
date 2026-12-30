@@ -1,7 +1,7 @@
 """Socket events for chat, on the same authenticated socket as image scanning.
 
 App sends:     chat_message {text?, conversation_id?, media? | media_url?, post_id?,
-               personality?}
+               personality?, speech?: {id, voice}}  -> {ok, speech?}
                chat_memory_answer {id, keep}
                chat_transcribe {audio}  -> {text}, for a voice message. audio is the raw bytes of
                one audio file, up to 2 minutes. Nothing is saved: send the text as chat_message.
@@ -27,6 +27,9 @@ App sends:     chat_message {text?, conversation_id?, media? | media_url?, post_
                post_id is the post the user has open, so that "this" means that post.
                personality is sent when the user talks, for a short reply that is read out:
                assistant, storyteller, kids or coach
+               speech reads the reply out while it is being written, as chat_audio events. id is
+               any text of the app's own, up to 64 characters, and comes back in those events.
+               {ok, speech: true} says that they will follow
 Server emits:  generating_chat {generating, conversation_id}: true when a reply starts, false when it
                has ended or failed and the next message may be sent. conversation_id is null
                at the start of a new conversation
@@ -35,12 +38,15 @@ Server emits:  generating_chat {generating, conversation_id}: true when a reply 
                chat_posts, chat_post (post), chat_recipe (recipe), chat_recipe_part (nutrition,
                steps and so on), chat_carts, chat_cart, chat_cart_deleted, chat_cost
                (cart), chat_credits, chat_reward_rules (credit), chat_leaderboard (users)
+               chat_audio {id, audio}: an mp3 of the next sentence or so, in order. Then
+               chat_audio_done {id, error?}, which can come after generating_chat false
 """
 import asyncio
 import uuid
 
 from agents.chat import ChatAgent, ChatError
 from agents.chat.agent import PERSONALITIES
+from services.voice import Sentences
 
 
 def _message_id(data) -> str | None:
@@ -57,9 +63,34 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
     summarizing: set[str] = set()       # conversation ids
     tasks: set[asyncio.Task] = set()    # asyncio only keeps weak references
 
+    def start(work) -> None:
+        task = asyncio.create_task(work)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def read_out(sid: str, sub: str, speech: dict, parts: asyncio.Queue) -> None:
+        """Turns the parts of a reply into sound, one after the other, until None."""
+        error = {}
+        try:
+            await asyncio.to_thread(agent.start_speaking, sub, speech["voice"])
+            while (part := await parts.get()) is not None:
+                if sid not in sessions:     # nobody is listening any more
+                    return
+                audio = await asyncio.to_thread(agent.speak_part, part, speech["voice"])
+                if audio:
+                    await sio.emit("chat_audio", {"id": speech["id"], "audio": audio}, to=sid)
+        except ChatError as exc:
+            error = {"error": str(exc)}
+        except Exception as exc:
+            print(f"[chat] speech error user={sub}: {type(exc).__name__}: {exc}")
+            error = {"error": "speak_failed"}
+        await sio.emit("chat_audio_done", {"id": speech["id"], **error}, to=sid)
+
     async def reply(sid: str, sub: str, text: str, conversation_id, media, post_id,
-                    options: dict) -> None:
+                    options: dict, speech: dict | None) -> None:
         queue: asyncio.Queue = asyncio.Queue()
+        parts: asyncio.Queue = asyncio.Queue()      # of the reply, to read out
+        sentences = Sentences()
         loop = asyncio.get_running_loop()
 
         def emit(event: str, data: dict) -> None:   # called from the worker thread
@@ -68,9 +99,17 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
         async def send() -> None:
             while (item := await queue.get()) is not None:
                 await sio.emit(item[0], item[1], to=sid)
+                if speech:
+                    # Anything but text, such as a tool that starts, means a pause in the reply
+                    ready = (sentences.add(item[1]["text"]) if item[0] == "chat_token"
+                             else sentences.finish())
+                    for part in ready:
+                        parts.put_nowait(part)
 
         emit("generating_chat", {"generating": True, "conversation_id": conversation_id})
         sender = asyncio.create_task(send())
+        if speech:      # on its own, so that the text never waits for the sound
+            start(read_out(sid, sub, speech, parts))
         done = None
         try:
             done = await asyncio.to_thread(
@@ -83,6 +122,9 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
             await sender
+            for part in sentences.finish():
+                parts.put_nowait(part)
+            parts.put_nowait(None)
             busy.discard(sub)  # first, so the app can send the next message at once
             await sio.emit("generating_chat", {
                 "generating": False,
@@ -124,15 +166,17 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
                 not isinstance(personality, str) or personality not in PERSONALITIES):
             return {"error": "bad_message"}
         options = {"personality": personality} if personality else {}
+        speech = data.get("speech")
+        if speech is not None and not (
+                isinstance(speech, dict) and isinstance(speech.get("voice"), str)
+                and isinstance(speech.get("id"), str) and 0 < len(speech["id"]) <= 64):
+            return {"error": "bad_message"}
         sub = str(user["sub"])
         if sub in busy:
             return {"error": "still_replying"}
         busy.add(sub)
-        task = asyncio.create_task(
-            reply(sid, sub, text, conversation_id, media, post_id, options))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-        return {"ok": True}
+        start(reply(sid, sub, text, conversation_id, media, post_id, options, speech))
+        return {"ok": True, "speech": True} if speech else {"ok": True}
 
     @sio.on("chat_transcribe")
     async def chat_transcribe(sid, data):

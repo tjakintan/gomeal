@@ -44,9 +44,9 @@ from agents.post.store import PostStore, _card, _category, _video, nutrition_dat
 from agents.recipe.agent import RecipeAgent, to_row
 from agents.registry import FIELD_AGENTS, build_agents
 from agents.users.agent import UsersAgent
-from services.speech import SAMPLE_RATE, SpeechError, decode_audio, is_silent
+from services.speech import SAMPLE_RATE, SpeechError, Transcriber, decode_audio, is_silent
 from services import chat_media
-from services.voice import Speaker, speakable
+from services.voice import Sentences, Speaker, speakable
 from schemas import Cart, FeedCard
 from sockets.chat_socket import register_chat
 
@@ -918,6 +918,9 @@ class ReadmeTest(unittest.TestCase):
         self.assertNotIn("gomeal", (json.dumps(agent.tools) + agent.guide).lower())
         self.assertEqual(SYSTEM.lower().count("gomeal"), 1)
 
+    def test_replies_are_always_in_english(self):
+        self.assertIn("always reply in English", SYSTEM)
+
     def test_every_agent_folder_has_a_readme(self):
         for folder in (ROOT / "agents").iterdir():
             if (folder / "__init__.py").exists():
@@ -1122,6 +1125,19 @@ class SpeechTest(unittest.TestCase):
     def test_silence(self):
         self.assertTrue(is_silent(decode_audio(recording(2, volume=0.0005))))
 
+    def test_speech_is_always_heard_as_english(self):
+        transcriber = Transcriber.__new__(Transcriber)     # without loading Whisper
+        transcriber.device = transcriber.dtype = None
+        transcriber.lock = threading.Lock()
+        transcriber.model = mock.Mock()
+        transcriber.processor = mock.Mock()
+        transcriber.processor.return_value.to.return_value = {"input_features": "sound"}
+        transcriber.processor.batch_decode.return_value = [" Jollof rice "]
+        with mock.patch.dict(sys.modules, torch=mock.MagicMock()):
+            self.assertEqual(transcriber.transcribe(recording(1)), "Jollof rice")
+        asked = transcriber.model.generate.call_args.kwargs
+        self.assertEqual((asked["language"], asked["task"]), ("en", "transcribe"))
+
     def test_bad_recordings(self):
         for data, code in ((b"not audio", "bad_audio"), (recording(3), "audio_too_long")):
             with self.assertRaisesRegex(SpeechError, code):
@@ -1133,6 +1149,25 @@ class SpeechTest(unittest.TestCase):
         self.assertEqual(speakable("See [this post](https://x.y/z) now"), "See this post now")
         self.assertEqual(speakable("One two. Three four five.", limit=15), "One two.")
         self.assertEqual(speakable("\U0001F35A"), "")
+
+    def test_sentences(self):
+        def cut(text, size):
+            sentences, parts = Sentences(), []
+            for i in range(0, len(text), size):
+                parts += sentences.add(text[i:i + size])
+            return [p.strip() for p in parts + sentences.finish()]
+
+        for text, parts in (
+                ("Sure! Heat the oil first. Then add 1.5 cups of rice!",
+                 ["Sure! Heat the oil first.", "Then add 1.5 cups of rice!"]),
+                ("Cook the chicken to 165. Then let it rest for 5 min. before cutting. Enjoy it!",
+                 ["Cook the chicken to 165. Then let it rest for 5 min. before cutting.", "Enjoy it!"]),
+                ("Here are the steps:\n1. Chop two onions\n2. Fry them until soft",
+                 ["Here are the steps:", "1. Chop two onions", "2. Fry them until soft"]),
+                ("no ending at all", ["no ending at all"]), ("", [])):
+            for size in (1, 3, 7, 100):     # however the model splits its words
+                with self.subTest(text=text, size=size):
+                    self.assertEqual(cut(text, size), parts)
 
     def test_speaker(self):
         client = mock.Mock()
@@ -1155,6 +1190,20 @@ class SpeechTest(unittest.TestCase):
         with self.assertRaisesRegex(ChatError, "daily_limit"):
             agent.speak("ann", "m1", "Ruth")
         speak.assert_called_once()
+
+    def test_parts_of_a_reply_count_as_one(self):
+        speak = mock.Mock(return_value=b"mp3")
+        agent = ChatAgent(FakeStore(), [], client=mock.Mock(), speak=speak)
+        agent.start_speaking("ann", "Ruth")
+        self.assertEqual([agent.speak_part(t, "Ruth") for t in ("**Hi** there. ", "\U0001F35A!")],
+                         [b"mp3", None])
+        speak.assert_called_once_with("Hi there.", "Ruth")
+        self.assertEqual(agent._spoken["ann"], 1)
+        with self.assertRaisesRegex(ChatError, "bad_voice"):
+            agent.start_speaking("ann", "Eve")
+        agent._spoken["ann"] = DAILY_LIMIT * 2
+        with self.assertRaisesRegex(ChatError, "daily_limit"):
+            agent.start_speaking("ann", "Ruth")
 
     def test_agent(self):
         store = FakeStore()
@@ -1338,6 +1387,43 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
         for error, code in ((ChatError("not_found"), "not_found"), (RuntimeError("aws"), "speak_failed")):
             self.agent.speak.side_effect = error
             self.assertEqual(await self.send("s1", data, event), {"error": code})
+
+    async def test_reply_is_read_out_while_it_is_written(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+
+        def run(sub, text, conversation_id, emit, media, post_id):
+            emit("chat_token", {"text": "Heat the oil first. Let me look"})
+            emit("chat_status", {"tool": "search_posts"})
+            gate.wait(5)
+            emit("chat_token", {"text": "Here is one"})
+        self.agent.run = run
+        self.agent.speak_part.side_effect = lambda text, voice: text.strip().encode()
+        speech = {"id": "r1", "voice": "Ruth"}
+        self.assertEqual(await self.send("s1", {"text": "hey", "speech": speech}),
+                         {"ok": True, "speech": True})
+        sound = lambda: [(e, d) for _, e, d in self.sio.sent if e.startswith("chat_audio")]
+        await self.wait_for(4)      # the reply is still being written
+        self.assertEqual(sound(), [("chat_audio", {"id": "r1", "audio": b"Heat the oil first."}),
+                                   ("chat_audio", {"id": "r1", "audio": b"Let me look"})])
+        gate.set()
+        await self.wait_for(7)
+        self.assertEqual(sound()[2:], [("chat_audio", {"id": "r1", "audio": b"Here is one"}),
+                                       ("chat_audio_done", {"id": "r1"})])
+        self.agent.start_speaking.assert_called_once_with("ann", "Ruth")
+
+    async def test_reply_goes_on_when_it_cannot_be_read_out(self):
+        self.agent.run = lambda s, t, c, emit, m, p: emit("chat_token", {"text": "Heat the oil."})
+        for error, code in ((ChatError("daily_limit"), "daily_limit"), (RuntimeError("aws"), "speak_failed")):
+            self.sio.sent.clear()
+            self.agent.start_speaking.side_effect = error
+            await self.send("s1", {"text": "hey", "speech": {"id": "r1", "voice": "Ruth"}})
+            await self.wait_for(2)
+            self.assertCountEqual(self.sio.sent, [
+                ("s1", "chat_token", {"text": "Heat the oil."}),
+                ("s1", "chat_audio_done", {"id": "r1", "error": code})])
+        for bad in ("Ruth", {}, {"id": "", "voice": "Ruth"}, {"id": "x" * 65, "voice": "Ruth"}, {"id": "r1", "voice": 1}):
+            self.assertEqual(await self.send("s3", {"text": "hey", "speech": bad}), {"error": "bad_message"})
 
     async def test_personality(self):
         self.assertEqual(await self.send("s1", {"text": "hey", "personality": "kids"}), {"ok": True})
