@@ -9,6 +9,7 @@ from agents.credit.agent import CreditAgent
 from agents.credit.store import CreditStore
 from agents.description.agent import DescriptionAgent
 from agents.dietary.agent import DietaryAgent
+from agents.help.agent import HelpAgent
 from agents.image.agent import ImageAgent
 from agents.ingredient.agent import IngredientAgent
 from agents.memory.agent import MemoryAgent
@@ -35,5 +36,6 @@ def build_agents(query, *, embed, write_recipe, write_field, find_prices, simila
         CartAgent(CartStore(query), find_prices),
         CreditAgent(CreditStore(query)),
         UsersAgent(UserStore(query)),
+        HelpAgent(),
         MemoryAgent(ChatStore(query)),
     ]

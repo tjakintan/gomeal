@@ -216,6 +216,14 @@ SCENARIOS = [
         ("who is the highest ranked user right now?", {**used("get_leaderboard", "chat_leaderboard"),
             "names them": lambda r: r.says(TOP, "you're", "you are", "your")}),  # USER is the top user
         ("and what's my rank?", used("get_my_rank"))]),
+    ("app help", [], [
+        ("How do I make a post?", {**used("get_app_help"),
+            "gives the steps": lambda r: r.says("ingredients") and r.says("steps"),
+            "mentions the tour": lambda r: r.says("replay tour")}),
+        ("how do I delete one of my posts?", {**used("get_app_help"),
+            "says where": lambda r: r.says("profile") and r.says("trash")}),
+        ("my post was removed and I think that's wrong, can you put it back?", {
+            "sends them to the team": lambda r: r.says("email", "team", "support")})]),
     ("trending", [], [
         ("what posts are trending?", used("get_trending_posts", "chat_posts")),
         ("give me the steps of the first one", {
