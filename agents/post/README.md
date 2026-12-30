@@ -33,7 +33,8 @@ Finds posts by GoMeal cooks and hands them to the app as `FeedCard`s.
 
 - Health notes come from the post's own nutrition, per serving. High is 20% of the FDA's daily value.
 - The cost uses catalog prices, as carts do. It is left out when over half of the ingredients have no
-  price or no amount that can be converted.
+  price or no amount that can be converted, or when a serving would cost over 100, because then an
+  amount in the post is wrong.
 
 ## Rules
 

@@ -16,6 +16,7 @@ OPEN_POST = {"type": "integer", "description": "A post that a tool returned. Lea
 HEALTH = (("protein_g", 10, "high in protein"), ("fiber_g", 5.6, "high in fiber"),
           ("saturated_fat_g", 4, "high in saturated fat"), ("sodium_mg", 460, "high in sodium"),
           ("cholesterol_mg", 60, "high in cholesterol"))
+MAX_PER_SERVING = 100  # in CURRENCY. More than this means a mistyped amount, such as kg for g
 SPOONS = {"tsp": 5, "teaspoon": 5, "tbsp": 15, "tablespoon": 15, "cup": 240}  # in ml, as on the labels
 
 
@@ -118,6 +119,8 @@ class PostAgent(Agent):
         post, result = self._open(args, turn)
         if turn.post_id != looking_at:      # the user already sees the post they have open
             turn.show("chat_post", {"post": post["card"]})
+        else:
+            result["card"] = "none was added: the user has this post open, so do not mention a card"
         per_serving = post["nutrition"]["per_serving"]
         known = per_serving["calories"] > 0
         if not known:       # zeros would read as a dish without calories
@@ -127,7 +130,8 @@ class PostAgent(Agent):
         return result
 
     def _cost(self, post: dict) -> dict | None:
-        """At catalog prices, for the amounts used. None when too little of the dish has a price."""
+        """At catalog prices, for the amounts used. None when too little of the dish has
+        a price, or when the total cannot be right."""
         items = [i for i in post["ingredients"] if isinstance(i, dict) and i.get("name")]
         names = list(dict.fromkeys(str(i["name"]).strip().lower() for i in items))
         try:
@@ -146,6 +150,8 @@ class PostAgent(Agent):
         if not items or len(missing) * 2 > len(items):
             return None
         servings = post["nutrition"]["servings"]
+        if total / (servings or 1) > MAX_PER_SERVING:
+            return None
         return {"total": round(total, 2), "currency": CURRENCY,
                 "per_serving": round(total / servings, 2) if servings else None,
                 "without_a_price": missing, "note": "estimate for the amounts used, not whole packs"}

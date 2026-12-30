@@ -788,12 +788,14 @@ class SearchTest(ChatCase):
         self.assertEqual(result["steps"], ["Cook the chicken to 74 C."])
         self.assertIn("chicken", str(result["allergen_warning"]))
         self.assertEqual(self.sent("chat_post"), [])    # they are looking at it
+        self.assertIn("none", result["card"])
         self.assertEqual(self.store.active, 4)
 
     def test_analyzing_another_post_shows_it(self):
         self.store.posts = [post(4), post(5)]
         self.chat("analyze the other one", uses(("post_analyze", {"post_id": 5})), says("Ok."), post_id=4)
         self.assertEqual(self.sent("chat_post")[0]["post"]["post_id"], 5)
+        self.assertNotIn("card", self.result())
         self.assertEqual(self.result()["cost"], "not known for this post")  # no amounts
         self.chat("analyze it", uses(("post_analyze", {"post_id": 99})), says("Gone."))
         self.assertEqual(self.tool_results()[0]["status"], "error")
@@ -808,6 +810,12 @@ class SearchTest(ChatCase):
         result = self.result()
         self.assertIsNone(result["nutrition"])
         self.assertEqual((result["health"], result["cost"]), ("not known for this post",) * 2)
+
+    def test_a_cost_that_cannot_be_right_is_left_out(self):
+        for kilos, known in ((6, True), (60, False)):       # rice for 2 servings, at 19.30 a kilo
+            self.store.posts = [post(4, ingredients=[{"name": "rice", "quantity": kilos, "unit": "kg"}])]
+            self.chat("analyze this dish", uses(("post_analyze", {})), says("Ok."), post_id=4)
+            self.assertEqual(isinstance(self.result()["cost"], dict), known)
 
     def test_amounts_and_health(self):
         for item, expected in (((2, "Tbsp"), (30, "ml")), ((1.5, "cups"), (360, "ml")), ((3, None), (3, "")),
