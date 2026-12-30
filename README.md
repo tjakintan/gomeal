@@ -189,7 +189,8 @@ agents/{ingredient,steps,dietary,nutrition,description}/generate.py
 - The context holds the dish, likely ingredients, method, servings, constraints and uncertainties. It keeps the five parts consistent.
 - It is cached for 15 minutes, so asking for one field at a time analyzes the input only once.
 - An invalid model reply is retried once.
-- Recipes are generated one at a time. The audio of a video is not used.
+- Bedrock writes the recipe, in about 10 seconds. The model on the GPU looks at the image or video
+  first, one at a time. The audio of a video is not used.
 
 ### Live food vision
 

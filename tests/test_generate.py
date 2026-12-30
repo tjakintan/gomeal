@@ -162,6 +162,20 @@ class GenerateRouteTest(unittest.TestCase):
             if field != "context":
                 self.assertIn('"dish_name":"Spaghetti carbonara"', prompt)
 
+    def test_a_text_model_writes_and_the_gpu_model_only_looks(self):
+        writer = FakeQwen()
+        app = FastAPI()
+        llm = mock.Mock(complete=lambda *args, **options: writer.complete(None, *args, **options))
+        app.include_router(generate_router(None, FakeCatalog(), llm=llm))
+        self.client = TestClient(app)
+        self.assertEqual(self.post(n="carbonara", q="steps").status_code, 200)
+        self.assertEqual(([c[0] for c in writer.calls], self.qwen.calls), (["context", "steps"], []))
+        writer.calls.clear()
+        with mock.patch.object(media, "fetch_bytes", return_value=make_jpeg()):
+            self.assertEqual(self.post(m="https://ok.test/a.jpg", q="steps").status_code, 200)
+        self.assertEqual([c[0] for c in self.qwen.calls], ["context"])
+        self.assertEqual([(c[0], c[2]) for c in writer.calls], [("steps", 0)])
+
     def test_single_field(self):
         response = self.post(n="carbonara", q="description")
         data = response.json()

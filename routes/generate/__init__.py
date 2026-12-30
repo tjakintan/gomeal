@@ -20,9 +20,10 @@ from schemas import GenerateFeedbackRequest, GenerateRequest, GenerateResponse
 PIPELINE_VERSION = os.getenv("VLM_MODEL", "Qwen/Qwen3-VL-4B-Instruct")
 
 
-def generate_router(detector, extractor) -> APIRouter:
+def generate_router(detector, extractor, llm=None) -> APIRouter:
+    """llm: as in RecipeGenerator."""
     router = APIRouter()
-    recipes = RecipeGenerator(detector, extractor)
+    recipes = RecipeGenerator(detector, extractor, llm=llm)
 
     # generation id -> what to store with a rating. Recipes nobody rates just expire.
     recent: TTLCache = TTLCache(maxsize=500, ttl=3600)

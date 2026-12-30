@@ -118,7 +118,7 @@ app.include_router(moderation_router(image_agent.ingredient_detector))
 
 # recipe generation router
 app.include_router(generate_router(
-    image_agent.ingredient_detector, image_agent.ingredient_extractor))
+    image_agent.ingredient_detector, image_agent.ingredient_extractor, llm=BedrockChat()))
 
 # chat: talks through Bedrock, and writes recipes there too, so the GPU stays free for scans
 _chat_recipes = RecipeGenerator(
