@@ -60,6 +60,7 @@ class FeedCard(BaseModel):
     action_counts: FeedActionCounts = Field(default_factory=FeedActionCounts)
     tag_color: Optional[str] = None
     category: Optional[FeedScope] = None
+    ai_tags: list[str] = Field(default_factory=list)     # the parts that were generated with AI
 
 
 class FullPost(FeedCard):

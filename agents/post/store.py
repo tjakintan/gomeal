@@ -56,7 +56,7 @@ WHERE t.heat > 0
 ORDER BY t.heat DESC, id DESC LIMIT %(limit)s"""
 
 CARDS = f"""
-SELECT p.id, p.user_sub, p.dish_name, p.description, p.difficulty, p.image_url, p.media_type,
+SELECT p.id, p.user_sub, p.dish_name, p.description, p.difficulty, p.image_url, p.media_type, p.ai_tags,
        p.media_duration, p.dietary, jsonb_array_length(p.ingredients) AS num_ingredients,
        p.ingredients, p.steps, p.nutrition,
        u.profile_name, u.profile_img_url, u.first_name, u.last_name, u.level, u.xp, u.badge,
@@ -120,7 +120,7 @@ def _card(row: dict) -> dict:
         "level": row["level"] or 1, "xp": row["xp"] or 0, "badge": row["badge"] or 1,
         "avatar": row["avatar"], "tag_color": row["tag_color"],
         "user_actions": row["user_actions"] or [], "action_counts": row["action_counts"] or {},
-        "category": _category(row["scope_tags"])}
+        "category": _category(row["scope_tags"]), "ai_tags": row.get("ai_tags") or []}
 
 
 class PostStore(Store):
