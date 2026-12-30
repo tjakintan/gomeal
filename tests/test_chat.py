@@ -36,6 +36,8 @@ from agents.chat.agent import (
     CHATTING, DAILY_LIMIT, HISTORY, KEEP, MAX_ROUNDS, MAX_TEXT, STEERING, SUMMARIZE_AT, SYSTEM)
 from agents.context.allergens import matches, resolve
 from agents.credit.agent import CreditAgent
+from agents.help.agent import HelpAgent
+from agents.help.articles import ARTICLES
 from agents.image import media
 from agents.image.agent import ImageAgent
 from agents.memory.agent import MemoryAgent
@@ -268,7 +270,7 @@ class ChatCase(unittest.TestCase):
             posts, RecipeAgent(self.store, self.write_recipe),
             *(agent(self.store, self.write_field) for agent in FIELD_AGENTS),
             ImageAgent(posts, lambda image: [2, 1]), CartAgent(self.store, self.find_prices),
-            CreditAgent(self.store), UsersAgent(self.store), MemoryAgent(self.store),
+            CreditAgent(self.store), UsersAgent(self.store), HelpAgent(), MemoryAgent(self.store),
         ], client=self.bedrock, media_files=self.media_files)
 
     def result(self):
@@ -623,6 +625,30 @@ class UsersTest(ChatCase):
         self.store.find = lambda sub, name: []
         self.chat("rank of zed?", uses(("find_user", {"name": "@zed"})), says("Not found."))
         self.assertNotIn("chat_leaderboard", self.names())
+
+
+# ----------------------------------------------------------------------- help
+class HelpTest(ChatCase):
+    def test_articles_reach_the_model_and_show_no_card(self):
+        self.chat("how do I delete my post?",
+                  uses(("get_app_help", {"topics": ["deleting_a_post", "nonsense"]})), says("Tap the trash."))
+        self.assertEqual(self.result()["help"], {"deleting_a_post": list(ARTICLES["deleting_a_post"])})
+        self.assertIn("Email", self.result()["contact_the_team"])
+        self.assertIn("Replay tour", self.result()["see_it_in_the_app"])
+        self.assertEqual([n for n in self.names() if n not in (
+            "chat_started", "chat_status", "chat_token", "chat_done")], [])
+
+    def test_unknown_topic_tells_the_model_which_ones_exist(self):
+        self.chat("help", uses(("get_app_help", {"topics": ["wifi"]})), says("Hm."))
+        self.assertEqual(self.tool_results()[0]["status"], "error")
+        self.assertIn("making_a_post", self.result()["error"])
+
+    def test_no_more_than_three_topics(self):
+        self.chat("everything!", uses(("get_app_help", {"topics": list(ARTICLES)})), says("Ok."))
+        self.assertEqual(len(self.result()["help"]), 3)
+
+    def test_articles_never_name_the_app(self):
+        self.assertNotIn("gomeal", json.dumps(ARTICLES).lower())
 
 
 # ---------------------------------------------- nutrition, steps and the others

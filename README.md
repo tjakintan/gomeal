@@ -4,7 +4,7 @@ ChefNex is GoMeal's food AI service. It does four things:
 
 - **Live food vision:** finds the food in a camera frame, draws boxes around it, matches it to the ingredient catalog and suggests similar posts.
 - **Recipe generation:** turns a dish name, a photo or a video into ingredients, steps, dietary labels, nutrition and a description.
-- **Chat:** answers about food and GoMeal, and routes each question to the agent for posts, recipes, carts, credits or users.
+- **Chat:** answers about food and GoMeal, and routes each question to the agent for posts, recipes, carts, credits, users or app help.
 - **Image moderation:** checks post images for unsafe content and for whether they fit the recipe.
 
 One Python process loads all the models and serves everything on port 6970.
@@ -162,6 +162,7 @@ Leave out `conversation_id` to start a conversation. A message can hold a photo 
 | [cart](agents/cart/README.md) | Reading, making, filling, renaming and deleting carts, and what a dish costs |
 | [credit](agents/credit/README.md) | XP, bread, streaks, and how to earn more |
 | [users](agents/users/README.md) | The leaderboard and ranks |
+| [help](agents/help/README.md) | How to use the app, and what to do when it does not work |
 | [memory](agents/memory/README.md) | Lasting facts about the user |
 
 ### `GET /health`
