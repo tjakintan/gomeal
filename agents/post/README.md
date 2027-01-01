@@ -39,6 +39,12 @@ few lines about it, without a conversation. Only when the user rates it or asks 
 does `keep_overview` save it as one. Its links look like `[Jollof rice](post:12)`, and only lead to
 posts that the search found.
 
+## The overview in the cook screen
+
+The socket event `cook_post_analyze` does the same for one post: `ChatAgent.post_overview` runs
+`post_analyze` and has the model write a few lines for someone who is going to cook it. It is kept by
+`keep_overview` too, as a conversation with that post open.
+
 ## Analysis
 
 - Health notes come from the post's own nutrition, per serving. High is 20% of the FDA's daily value.

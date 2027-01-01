@@ -13,7 +13,9 @@ App sends:     chat_message {text?, conversation_id?, media? | media_url?, post_
                search_analyze {query}  -> {id, query, text}, the overview in the search screen. text
                is empty when the search is not about food. It can hold **bold** and links to
                posts: [Jollof rice](post:12). Errors: daily_limit, overview_failed
-               search_keep {id}  -> {conversation_id, message_id}. Saves an overview as a
+               cook_post_analyze {post_id}  -> {id, query, text}, the overview in the cook screen.
+               query is the name of the dish. Errors: not_found, daily_limit, overview_failed
+               search_keep {id}  -> {conversation_id, message_id}. Saves either overview as a
                conversation, for chat_rate or a follow-up chat_message. Errors: not_found
                chat_rate {message_id, rating}  -> {ok}. rating is 1 or -1, and 0 takes it back.
                message_id is a reply's, from chat_done or chat_open
@@ -42,7 +44,7 @@ Server emits:  generating_chat {generating, conversation_id}: true when a reply 
                chat_done or chat_error. What each card holds is in the README of its agent:
                chat_posts, chat_post (post), chat_recipe (recipe), chat_recipe_part (nutrition,
                steps and so on), chat_carts, chat_cart, chat_cart_deleted, chat_cost
-               (cart), chat_credits, chat_reward_rules (credit), chat_leaderboard (users)
+               (cart), chat_meal_plan (meal_plan), chat_credits, chat_reward_rules (credit), chat_leaderboard (users)
                chat_audio {id, audio}: an mp3 of the next sentence or so, in order. Then
                chat_audio_done {id, error?}, which can come after generating_chat false
 """
@@ -227,12 +229,12 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
         finally:
             speaking.discard(sub)
 
-    async def overview(sid, work, value):
-        """The two search events: one text in, a dict out."""
+    async def overview(sid, work, value, kind=str):
+        """The events of the overviews: one value in, a dict out."""
         user = sessions.get(sid)
         if not user:
             return {"error": "unauthorized_access"}
-        if not isinstance(value, str):
+        if type(value) is not kind or (kind is int and not 0 < value < 2**31):
             return {"error": "bad_message"}
         try:
             return await asyncio.to_thread(work, str(user["sub"]), value)
@@ -245,6 +247,11 @@ def register_chat(sio, sessions: dict[str, dict], agent: ChatAgent) -> None:
     @sio.on("search_analyze")
     async def search_analyze(sid, data):
         return await overview(sid, agent.overview, data.get("query") if isinstance(data, dict) else None)
+
+    @sio.on("cook_post_analyze")
+    async def cook_post_analyze(sid, data):
+        return await overview(sid, agent.post_overview,
+                              data.get("post_id") if isinstance(data, dict) else None, int)
 
     @sio.on("search_keep")
     async def search_keep(sid, data):

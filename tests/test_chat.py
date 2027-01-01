@@ -15,7 +15,7 @@ import sys
 import threading
 import types
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest import mock
@@ -40,6 +40,7 @@ from agents.help.agent import HelpAgent
 from agents.help.articles import ARTICLES
 from agents.image import media
 from agents.image.agent import ImageAgent
+from agents.meal_plan.agent import MealPlanAgent
 from agents.memory.agent import MemoryAgent
 from agents.post.agent import PostAgent, amount, health_notes
 from agents.post.store import PostStore, _card, _category, _video, nutrition_data
@@ -95,6 +96,7 @@ class FakeBedrock:
 class FakeStore:
     def __init__(self):
         self.owners = {}      # conversation id -> sub
+        self.titles = {}
         self.messages = []    # (conversation id, role, content, metadata)
         self.facts, self.posts, self.searches, self.recipes = [], [], [], []
         self.cart_list, self.trending, self.summaries = [], [], {}
@@ -112,6 +114,7 @@ class FakeStore:
                     "summary": self.summaries.get(conversation_id)}
         conversation_id = f"c{len(self.owners) + 1}"
         self.owners[conversation_id] = sub
+        self.titles[conversation_id] = title
         return {"id": conversation_id, "summary": None, "active_post_id": None}
 
     def add_message(self, conversation_id, role, content, metadata=None):
@@ -206,6 +209,43 @@ class FakeStore:
         return f"r{len(self.recipes)}"
 
 
+class FakePlan:
+    """MealPlanStore, in memory. It names posts and carts by what the other fakes have."""
+
+    def __init__(self, store):
+        self.store, self.zone, self.slots = store, "America/New_York", {}
+
+    def timezone(self, sub):
+        return self.zone
+
+    def ingredients(self, ids):
+        return {i: price for i, price in {57: Decimal("3.10"), 249: None}.items() if i in ids}
+
+    def save(self, sub, meals):
+        for m in meals:
+            slot = self.slots.setdefault((m["date"].isoformat(), m["meal"]), {})
+            slot.update({k: m[k] for k in ("post_id", "cart_id", "note") if m[k] is not None})
+
+    def remove(self, sub, day, meal, what):
+        if what == "everything":
+            del self.slots[day.isoformat(), meal]
+        else:
+            self.slots[day.isoformat(), meal].pop({"note": "note"}.get(what, f"{what}_id"))
+
+    def plan(self, sub, dates):
+        days = {}
+        for (day, meal), slot in self.slots.items():
+            if day not in {d.isoformat() for d in dates}:
+                continue
+            post = next((p for p in self.store.posts if p["id"] == slot.get("post_id")), None)
+            cart = next((c for c in self.store.cart_list if c["id"] == slot.get("cart_id")), None)
+            days.setdefault(day, {"id": 1, "date": day, "note": None, "slots": []})["slots"].append({
+                "id": 1, "meal_type": meal, "note": slot.get("note"),
+                "post": post and {"post_id": post["id"], "dish_name": post["dish_name"]},
+                "cart": cart and {"cart_id": cart["id"], "name": cart["name"]}})
+        return list(days.values())
+
+
 def feed_card(p):
     return FeedCard(post_id=p["id"], user_sub="ada", profile_name="ada", dietary={}, info={
         "dish_name": p["dish_name"], "dish_media_url": p["image_url"]}).model_dump(mode="json")
@@ -245,6 +285,7 @@ def jpeg(size=(1600, 900)):
 class ChatCase(unittest.TestCase):
     def setUp(self):
         self.store = FakeStore()
+        self.plan = FakePlan(self.store)
         self.write_recipe = mock.Mock(return_value=("Chicken rice", recipe_fields()))
         self.embed = mock.Mock(return_value=[0.1, 0.2])
         self.find_prices = mock.Mock(side_effect=lambda names: {
@@ -266,10 +307,11 @@ class ChatCase(unittest.TestCase):
 
     def agent(self):
         posts = PostAgent(self.store, self.embed, self.find_prices)
+        carts = CartAgent(self.store, self.find_prices)
         return ChatAgent(self.store, [
             posts, RecipeAgent(self.store, self.write_recipe),
             *(agent(self.store, self.write_field) for agent in FIELD_AGENTS),
-            ImageAgent(posts, lambda image: [2, 1]), CartAgent(self.store, self.find_prices),
+            ImageAgent(posts, lambda image: [2, 1]), carts, MealPlanAgent(self.plan, posts, carts),
             CreditAgent(self.store), UsersAgent(self.store), HelpAgent(), MemoryAgent(self.store),
         ], client=self.bedrock, media_files=self.media_files)
 
@@ -288,6 +330,126 @@ class ChatCase(unittest.TestCase):
     def tool_results(self, request=-1):
         """What the model was told by the tools, in its nth request."""
         return [b["toolResult"] for b in self.bedrock.requests[request]["messages"][-1]["content"]]
+
+
+class MealPlanTest(ChatCase):
+    def setUp(self):
+        super().setUp()
+        self.today = MealPlanAgent(self.plan, None, None)._today("ann")
+        self.day = (self.today + timedelta(1)).isoformat()
+        self.store.posts = [
+            post(1, "Jollof", ingredients=[{"id": 57, "name": "Chicken", "quantity": 500, "unit": "g"},
+                                           {"id": 57, "name": "chicken", "quantity": "1", "unit": "kg"},
+                                           {"name": "rice", "quantity": "2", "unit": "cups"},
+                                           {"id": 99, "name": "Love", "quantity": "some", "unit": ""}]),
+            post(2, "Toast"), post(3, "Stew")]
+
+    def call(self, name, args):
+        self.chat("go", uses((name, args)), says("ok"))
+        return self.result()
+
+    def meals(self, *meals, **more):
+        return self.call("plan_meals", {"meals": [{"date": self.day, **m} for m in meals], **more})
+
+    def test_the_model_knows_the_date_where_the_user_is(self):
+        for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):    # never the same day
+            self.plan.zone = zone
+            self.chat("hey", says("Hi"))
+            today = MealPlanAgent(self.plan, None, None)._today("ann")
+            self.assertIn(f"today is {today:%A} {today.isoformat()}", self.bedrock.requests[0]["system"][0]["text"])
+        for zone in (None, "Nowhere/Land", "../etc"):
+            self.plan.zone = zone
+            self.assertEqual(MealPlanAgent(self.plan, None, None)._today("ann"), datetime.now(UTC).date())
+
+    def test_a_reply_does_not_depend_on_the_date(self):
+        self.plan.timezone = mock.Mock(side_effect=RuntimeError("database"))
+        self.chat("hey", says("Hi"))
+        self.assertEqual(self.shown(), "Hi")
+
+    def test_a_whole_day_in_one_call(self):
+        found = self.call("suggest_meals", {"meals": [
+            {"meal": "breakfast", "query": "toast"}, {"meal": "dinner", "query": "stew"}]})
+        self.assertEqual([[p["id"] for p in m["posts"]] for m in found["meals"]], [[1, 2], [3]])
+        result = self.meals({"meal": "breakfast", "post_id": 2}, {"meal": "dinner", "post_id": 3})
+        self.assertTrue(result["saved"])
+        self.assertEqual(self.sent("chat_meal_plan")[0]["days"][0]["date"], self.day)
+        self.assertEqual({k[1]: v["post_id"] for k, v in self.plan.slots.items()}, {"breakfast": 2, "dinner": 3})
+
+    def test_nothing_planned_is_replaced_unasked(self):
+        self.meals({"meal": "lunch", "post_id": 1})
+        refused = self.meals({"meal": "lunch", "post_id": 2}, {"meal": "dinner", "post_id": 3})
+        self.assertIn("has Jollof", refused["error"])
+        self.assertEqual([s["post_id"] for s in self.plan.slots.values()], [1])
+        self.assertTrue(self.meals({"meal": "lunch", "post_id": 1, "note": "Extra spicy"})["saved"])
+        self.assertTrue(self.meals({"meal": "lunch", "post_id": 2}, replace=True)["saved"])
+        self.assertEqual(self.plan.slots[self.day, "lunch"], {"post_id": 2, "note": "Extra spicy"})
+
+    def test_a_new_cart_has_what_the_planned_post_needs(self):
+        self.meals({"meal": "dinner", "post_id": 1})
+        result = self.meals({"meal": "dinner", "new_cart": True})
+        self.assertEqual(result["new_carts"], ["Jollof"])
+        self.assertIn("already had Jollof", result["only_added_to"][0])
+        self.assertEqual(self.plan.slots[self.day, "dinner"], {"post_id": 1, "cart_id": 1})
+        lines = {i["ingredient_id"]: (i["quantity"], i["unit"], i["price"]) for i in self.store.cart_list[0]["items"]}
+        self.assertEqual(lines, {57: (1500, "g", 46.5), 249: (480, "ml", 9.26), 9001: (1, "piece", None)})
+        self.assertEqual(self.store.new_ingredients, ["love"])
+        # the same dish on another day gets its own, with its own name
+        other = (self.today + timedelta(2)).isoformat()
+        self.meals({"meal": "dinner", "date": other, "post_id": 1, "new_cart": True})
+        self.assertEqual([c["name"] for c in self.store.cart_list], ["Jollof", "Jollof 2"])
+
+    def test_one_cart_for_all_of_them(self):
+        result = self.meals({"meal": "lunch", "post_id": 1, "new_cart": True},
+                            {"meal": "dinner", "post_id": 2, "new_cart": True}, one_cart=True)
+        day = date.fromisoformat(self.day)
+        self.assertEqual(result["new_carts"], [f"Meals {day:%b} {day.day}"])
+        self.assertEqual({s["cart_id"] for s in self.plan.slots.values()}, {1})
+
+    def test_a_cart_they_have(self):
+        self.store.cart_list = [{"id": 8, "name": "Weekly shop", "items": []}]
+        self.meals({"meal": "lunch", "post_id": 1, "cart": "weekly"})
+        self.assertEqual(self.plan.slots[self.day, "lunch"], {"post_id": 1, "cart_id": 8})
+        self.assertIn("0 carts match", self.meals({"meal": "dinner", "cart": "party"})["error"])
+
+    def test_no_cart_is_left_when_the_plan_fails(self):
+        self.plan.save = mock.Mock(side_effect=RuntimeError("database"))
+        self.assertIn("not working", self.meals({"meal": "lunch", "post_id": 1, "new_cart": True})["error"])
+        self.assertEqual(self.store.cart_list, [])
+
+    def test_what_is_refused(self):
+        yesterday = (self.today - timedelta(1)).isoformat()
+        for meal, why in (({"meal": "lunch"}, "needs a post_id"), ({"meal": "brunch", "post_id": 1}, "must be one of"),
+                          ({"meal": "lunch", "post_id": 77}, "no post 77"),
+                          ({"meal": "lunch", "new_cart": True}, "no post to make"),
+                          ({"meal": "lunch", "post_id": 1, "date": "2027-02-30"}, "real date"),
+                          ({"meal": "lunch", "post_id": 1, "date": yesterday}, "not from today"),
+                          ({"meal": "lunch", "post_id": 1, "cart": "a", "new_cart": True}, "not both")):
+            self.assertIn(why, self.meals(meal)["error"])
+        self.assertIn("twice", self.meals({"meal": "lunch", "post_id": 1}, {"meal": "lunch", "post_id": 2})["error"])
+        self.assertIn("1 to", self.call("plan_meals", {"meals": "all"})["error"])
+        self.assertEqual(self.plan.slots, {})
+
+    def test_warns_about_an_allergy(self):
+        self.store.facts = [{"kind": "allergy", "value": "chicken"}]
+        self.assertEqual(self.meals({"meal": "lunch", "post_id": 1})["allergen_warning"], {"Jollof": ["chicken"]})
+
+    def test_reading_and_removing(self):
+        self.assertIn("nothing is planned", self.call("get_meal_plan", {})["note"])
+        self.assertEqual(self.sent("chat_meal_plan"), [])
+        self.meals({"meal": "lunch", "post_id": 1, "note": "Spicy"})
+        self.assertEqual(self.call("get_meal_plan", {})["planned"][0]["meals"][0]["dish"], "Jollof")
+        self.call("remove_from_plan", {"date": self.day, "meal": "lunch", "what": "note"})
+        self.assertEqual(self.plan.slots[self.day, "lunch"], {"post_id": 1})
+        self.assertIn("no such thing", self.call(
+            "remove_from_plan", {"date": self.day, "meal": "lunch", "what": "cart"})["error"])
+        self.call("remove_from_plan", {"date": self.day, "meal": "lunch", "what": "everything"})
+        self.assertEqual(self.plan.slots, {})
+
+    def test_two_changes_in_one_reply_show_the_day_once(self):
+        first, second = ({"meals": [{"date": self.day, "meal": "lunch", "post_id": 1}]},
+                         {"meals": [{"date": self.day, "meal": "lunch", "new_cart": True}]})
+        self.chat("go", uses(("plan_meals", first)), uses(("plan_meals", second)), says("ok"))
+        self.assertEqual([d["days"][0]["slots"][0]["cart"]["name"] for d in self.sent("chat_meal_plan")], ["Jollof"])
 
 
 class TurnTest(ChatCase):
@@ -838,6 +1000,32 @@ class SearchTest(ChatCase):
         with self.assertRaisesRegex(ChatError, "daily_limit"):
             agent.overview("ann", "rice")
 
+    def test_overview_of_a_post(self):
+        self.store.posts = [post(4, "Ofada Rice")]
+        self.store.facts = [{"kind": "allergy", "value": "chicken"}]
+        self.bedrock = FakeBedrock(says("Has chicken.\n• **Tip** [Rest](post:4) it."), says("cut", stop="max_tokens"))
+        agent = self.agent()
+        shown = agent.post_overview("ann", 4)
+        self.assertEqual((shown["query"], shown["text"]), ("Ofada Rice", "Has chicken.\n• **Tip** Rest it."))
+        asked = json.loads(self.bedrock.requests[0]["messages"][0]["content"][0]["text"])
+        self.assertIn("chicken", str(asked["recipe"]["allergen_warning"]))
+        self.assertNotIn("card", asked["recipe"])
+        self.assertEqual(agent.post_overview("ann", 4), shown)      # without asking the model
+        self.assertEqual(self.store.messages, [])
+
+        agent.keep_overview("ann", shown["id"])
+        self.assertEqual([m[1:3] for m in self.store.messages], [("user", "Ofada Rice"), ("assistant", shown["text"])])
+        self.assertEqual(self.store.messages[1][3]["tools"], ["post_analyze"])
+        self.assertEqual(self.store.active, 4)      # a follow-up is about this post
+
+        with self.assertRaisesRegex(ChatError, "overview_failed"):
+            agent.post_overview("bob", 4)
+        agent._overviews_written["ann"] = DAILY_LIMIT
+        self.store.posts = [post(5)]
+        for post_id, code in ((4, "not_found"), (5, "daily_limit")):    # 4 was cached, but is gone now
+            with self.assertRaisesRegex(ChatError, code):
+                agent.post_overview("ann", post_id)
+
     def test_analyzing_the_open_post(self):
         self.store.posts = [post(4, ingredients=[
             {"name": "Rice", "quantity": 200, "unit": "g"}, {"name": "chicken", "quantity": "300", "unit": "g"},
@@ -852,6 +1040,17 @@ class SearchTest(ChatCase):
         self.assertEqual(self.sent("chat_post"), [])    # they are looking at it
         self.assertIn("none", result["card"])
         self.assertEqual(self.store.active, 4)
+
+    def test_a_chat_about_a_post_is_called_after_the_dish(self):
+        dish = {**post(4), "dish_name": "Ofada Rice"}
+        self.store.posts = [dish, {**post(5), "dish_name": " "}]
+        chat_id = self.chat("Analyze this dish", says("Tasty."), post_id=4)["conversation_id"]
+        self.assertEqual(self.store.titles[chat_id], "Ofada Rice")
+        self.assertEqual(self.store.messages[0][2], "Analyze this dish")     # the question stays as it is
+
+        for post_id in (None, 5, 99):       # no post, no name, or not visible to this user
+            chat_id = self.chat("What is this?", says("Hm."), post_id=post_id)["conversation_id"]
+            self.assertEqual(self.store.titles[chat_id], "What is this?")
 
     def test_analyzing_another_post_shows_it(self):
         self.store.posts = [post(4), post(5)]
@@ -1550,6 +1749,14 @@ class SocketTest(unittest.IsolatedAsyncioTestCase):
             for error, code in ((ChatError("not_found"), "not_found"), (RuntimeError("aws"), "overview_failed")):
                 work.side_effect = error
                 self.assertEqual(await self.send("s1", {field: "eggs"}, event), {"error": code})
+
+    async def test_cook_overview(self):
+        self.agent.post_overview.return_value = {"id": "o1"}
+        self.assertEqual(await self.send("s1", {"post_id": 4}, "cook_post_analyze"), {"id": "o1"})
+        self.agent.post_overview.assert_called_once_with("ann", 4)
+        for bad in (None, {}, {"post_id": "4"}, {"post_id": True}, {"post_id": 0}, {"post_id": 2**31}):
+            self.assertEqual(await self.send("s1", bad, "cook_post_analyze"), {"error": "bad_message"})
+        self.assertEqual(await self.send("nobody", {"post_id": 4}, "cook_post_analyze"), {"error": "unauthorized_access"})
 
     async def test_personality(self):
         self.assertEqual(await self.send("s1", {"text": "hey", "personality": "kids"}), {"ok": True})

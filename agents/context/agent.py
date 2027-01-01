@@ -78,6 +78,10 @@ class Agent:
     def actions(self) -> list[Action]:
         raise NotImplementedError
 
+    def notes(self, sub: str) -> list[str]:
+        """What the chat model should know about this user before it picks a tool."""
+        return []
+
     def readme(self) -> str:
         return (Path(inspect.getfile(type(self))).parent / "README.md").read_text(encoding="utf-8")
 

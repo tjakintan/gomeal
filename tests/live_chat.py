@@ -235,6 +235,11 @@ SCENARIOS = [
             or r.says("estimate")}),
         ("analyze this dish", {**used("post_analyze"), "in short lines": lambda r: r.text.count("•") >= 3})]),
     ("cart", [], [("what's in my cart?", used("get_cart", "chat_carts"))]),
+    # Only what does not write: DryCarts stands in for the carts, but nothing does for the plan
+    ("meal plan", [], [
+        ("hey make me a meal plan", {"asks first": lambda r: "?" in r.text and not r.tools}),
+        ("the whole day tomorrow, you pick", {**used("suggest_meals", "chat_posts"),
+            "plans nothing yet": lambda r: "plan_meals" not in r.tools})]),
     ("make a cart", [], [
         ("can you make me a cart with the ingredients for vodka pasta?", {
             **used("create_cart", "chat_cart"),
