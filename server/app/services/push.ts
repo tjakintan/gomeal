@@ -116,19 +116,24 @@ export const count_comment_like_actors = async (
 export const send_apns_notification = ({
     deviceToken,
     title,
+    subtitle,
     body,
     image_url,
     image_urls,
     collapseId,
+    threadId,
     data = {},
     badge,
 }: {
     deviceToken: string;
     title: string;
+    subtitle?: string;
     body: string;
     image_url?: string;
     image_urls?: string[];
     collapseId?: string;
+    /** Notifications with the same one are stacked together. */
+    threadId?: string;
     data?: Record<string, unknown>;
     badge?: number;
 }): Promise<void> => {
@@ -145,10 +150,10 @@ export const send_apns_notification = ({
 
         const payload = JSON.stringify({
             aps: {
-                alert: { title, body },
+                alert: { title, ...(subtitle ? { subtitle } : {}), body },
                 sound: "default",
                 "mutable-content": 1,
-                ...(collapseId ? { "thread-id": collapseId } : {}),
+                ...(threadId ?? collapseId ? { "thread-id": threadId ?? collapseId } : {}),
                 ...(badge !== undefined ? { badge } : {}),
             },
             ...(images.length ? { image_url: images[0] } : {}),
@@ -220,19 +225,24 @@ export const send_apns_notification = ({
 export const send_push_notification = async ({
     token,
     title,
+    subtitle,
     body,
     image_url,
     image_urls,
     collapseId,
+    threadId,
     data = {},
     badge,
 }: {
     token: string;
     title: string;
+    subtitle?: string;
     body: string;
     image_url?: string;
     image_urls?: string[];
     collapseId?: string;
+    /** Notifications with the same one are stacked together. */
+    threadId?: string;
     data?: Record<string, unknown>;
     badge?: number;
 }) => {
@@ -256,12 +266,14 @@ export const send_push_notification = async ({
         return send_apns_notification({
             deviceToken: token,
             title,
+            subtitle,
             body,
             image_url: primaryImage,
             image_urls: images,
             data: notificationData,
             badge,
-            collapseId
+            collapseId,
+            threadId,
         });
     }
 
@@ -269,6 +281,7 @@ export const send_push_notification = async ({
         to: token,
         sound: "default",
         title,
+        ...(subtitle ? { subtitle } : {}),
         body,
         mutableContent: true,
         data: notificationData,
@@ -292,18 +305,22 @@ export const send_push_notification = async ({
 export const send_push_notification_to_user_devices = async ({
     receiver_sub,
     title,
+    subtitle,
     body,
     image_url,
     image_urls,
     collapse_key,
+    thread_id,
     data,
 }: {
     receiver_sub: string;
     title: string;
+    subtitle?: string;
     body: string;
     image_url?: string;
     image_urls?: string[];
     collapse_key?: string
+    thread_id?: string;
     data?: Record<string, unknown>;
 }) => {
     const [tokens, badge] = await Promise.all([
@@ -315,13 +332,16 @@ export const send_push_notification_to_user_devices = async ({
         tokens.map((row) =>
             send_push_notification({
                 token: row.native_token ?? row.token,
-                title,
+                // Android has no subtitle
+                title: subtitle && row.platform === "android" ? `${title} · ${subtitle}` : title,
+                subtitle: row.platform === "android" ? undefined : subtitle,
                 body,
                 image_url,
                 image_urls,
                 data,
                 badge,
                 collapseId: collapse_key,
+                threadId: thread_id,
             })
         )
     );
@@ -332,6 +352,8 @@ export async function push_alert_user_device(
     args: {
         receiver_sub: string;
         title: string;
+        /** Groups only. */
+        group_name?: string | null;
         body: string;
         message_type: string;
         content: string;
@@ -352,8 +374,9 @@ export async function push_alert_user_device(
             s.emit("message-sent-in-app", {
                 conversation_id: Number(args.data.conversation_id),
                 title: args.title,
+                group_name: args.group_name ?? null,
                 message_type: args.message_type,
-                content: args.message_type === "text" ? args.content.slice(0, 80) : "",
+                content: ["text", "system"].includes(args.message_type) ? args.content.slice(0, 80) : "",
                 count: args.count,
                 profile_image_url,
             })
@@ -364,6 +387,8 @@ export async function push_alert_user_device(
     await send_push_notification_to_user_devices({
         receiver_sub: args.receiver_sub,
         title: args.title,
+        subtitle: args.group_name ?? undefined,
+        thread_id: args.group_name ? `conversation-${args.data.conversation_id}` : undefined,
         body: args.body,
         image_url: args.image_urls[0],
         image_urls: args.image_urls,

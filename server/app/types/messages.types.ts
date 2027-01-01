@@ -13,7 +13,9 @@ export type MessageType =
     | "video"
     | "voice"
     | "file"
-    | "link";
+    | "link"
+    /** What happened in a group, such as "added Sam". Only the server makes these. */
+    | "system";
 
 export type MessageCursor = {
     sent_at: string;
@@ -59,15 +61,56 @@ export type MessageInput = {
     reply_to_id?: number | null;
 };
 
+/** Someone in a chat. People who left stay in the list, so their old messages keep a name. */
+export type ChatMember = UltraMinimumProfile & {
+    role: "admin" | "member";
+    status: "accepted" | "left" | "pending";
+    nickname: string | null;
+    /** Groups only: the newest message they have seen. */
+    last_read_message_id: number | null;
+};
+
 export interface InboxConversation {
 
-    conversation: DirectConversation;
+    conversation: DirectConversation | GroupConversation;
 
-    other_user: MinimumProfile;
+    /** null for a group. */
+    other_user: MinimumProfile | null;
 
     last_message?: Message;
 
     unread_count: number;
+
+    is_muted: boolean;
+
+    /** What the other person is called in this chat. Direct chats only. */
+    nickname?: string | null;
+
+    /** Groups only. */
+    group?: {
+        /** A few people for the picture, without yourself. */
+        members: UltraMinimumProfile[];
+        member_count: number;
+        last_sender_name: string | null;
+        /** How many others have seen the last message. */
+        seen_count: number;
+    };
+
+};
+
+export interface GroupConversation {
+
+    id: number;
+
+    type: "group";
+
+    created_at: Date;
+
+    created_by: string | null;
+
+    name: string | null;
+
+    image_url: string | null;
 
 };
 
@@ -135,10 +178,11 @@ export interface Message {
 };
 
 
-export interface DirectConversationData {
-    conversation: DirectConversation;
+export interface ConversationData {
+    conversation: DirectConversation | GroupConversation;
 
-    receiver_sub: string;
+    /** null for a group. */
+    receiver_sub: string | null;
 
     sender_sub: string;
 
@@ -146,12 +190,28 @@ export interface DirectConversationData {
 
     messages: Message[];
 
-    other_user: UltraMinimumProfile;
+    /** null for a group. */
+    other_user: UltraMinimumProfile | null;
+
+    members: ChatMember[];
+
+    is_muted: boolean;
+
+    /** false when the other person does not take messages from you. */
+    can_message: boolean;
 
     hasMore: boolean;
 
     nextCursor: MessageCursor | null;
 };
+
+/** What the profile of a chat shows. */
+export type ConversationDetails = Pick<
+    ConversationData,
+    "conversation" | "members" | "is_muted" | "can_message"
+>;
+
+export type ConversationMediaKind = "media" | "links";
 
 export type MessageSearchRow = {
     message_id: number;
@@ -160,6 +220,9 @@ export type MessageSearchRow = {
     content: string;
     message_type: MessageType;
     sent_at: Date;
+    /** Groups only. Then the profile below is of the sender. */
+    group_name?: string | null;
+    is_group?: boolean;
     other_user_sub: string;
     profile_name: string;
     first_name: string;

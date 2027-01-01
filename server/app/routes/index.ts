@@ -13,6 +13,7 @@ import { Server } from "socket.io";
 import { search_router } from './search';
 import { feed_sockets } from './feed/index.socket';
 import { message_sockets } from './messages/index.socket';
+import { group_sockets } from './messages/group.socket';
 import { user_sockets } from './user/index.socket';
 import { cook_sockets } from './cook/index.socket';
 
@@ -79,6 +80,7 @@ useRouter.get('/.well-known/assetlinks.json', (req, res) => {
 export function useSocket(io: Server) {
     feed_sockets(io);
     message_sockets(io);
+    group_sockets(io);
     user_sockets(io);
     cook_sockets(io);
 };

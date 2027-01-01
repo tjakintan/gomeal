@@ -181,6 +181,9 @@ export type MissedMessageNotificationCard = {
     actor_profile_name: string;
     user_sub: string;
     missed_count: number;
+    is_group?: boolean;
+    /** null for a group without a name. */
+    group_name?: string | null;
 };
 
 export type MessageNotificationCard = {
@@ -191,6 +194,9 @@ export type MessageNotificationCard = {
     actor_profile_name: string;
     content: string;
     user_sub: string;
+    is_group?: boolean;
+    /** null for a group without a name. */
+    group_name?: string | null;
 };
 
 export type NotificationCard = {

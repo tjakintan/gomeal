@@ -487,9 +487,12 @@ export const get_notifications_message = async (
                 u.sub             AS user_sub,
                 u.avatar          AS actor_avatar,
                 u.profile_name    AS actor_profile_name,
+                c.type = 'group'  AS is_group,
+                c.name            AS group_name,
                 m.content
             FROM notifications n
             JOIN users    u ON u.sub = n.actor_sub
+            JOIN conversations c ON c.id = n.conversation_id
             JOIN messages m ON m.conversation_id = n.conversation_id
                             AND m.sender_sub     = n.actor_sub
             WHERE n.receiver_sub = $1
@@ -513,6 +516,8 @@ export const get_notifications_message = async (
         actor_profile_name: row.actor_profile_name,
         content:            row.content,
         user_sub:           row.user_sub,
+        is_group:           row.is_group,
+        group_name:         row.group_name,
     }));
 };
 
@@ -620,16 +625,27 @@ export const get_notifications_missed_message = async (
             u.sub             AS user_sub,
             u.avatar          AS actor_avatar,
             u.profile_name    AS actor_profile_name,
+            c.type = 'group'  AS is_group,
+            c.name            AS group_name,
             mc.missed_count
         FROM notifications n
         JOIN users u ON u.sub = n.actor_sub
+        JOIN conversations c ON c.id = n.conversation_id
+        LEFT JOIN conversation_participants me
+            ON me.conversation_id = c.id AND me.user_sub = $1
         CROSS JOIN LATERAL (
+            -- In a group it is everything they have not seen, of anyone
             SELECT COUNT(*)::int AS missed_count
             FROM messages m
             WHERE m.conversation_id = n.conversation_id
-              AND m.sender_sub = n.actor_sub
-              AND m.is_read = false
               AND m.status = 'active'
+              AND CASE WHEN c.type = 'group'
+                  THEN m.sender_sub <> $1
+                       AND m.message_type <> 'system'
+                       AND m.id > COALESCE(me.last_read_message_id, 0)
+                       AND m.sent_at >= me.joined_at
+                  ELSE m.sender_sub = n.actor_sub AND m.is_read = false
+              END
         ) mc
         WHERE n.receiver_sub = $1
             AND n.action_type = 'missed_message'

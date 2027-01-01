@@ -46,6 +46,8 @@ export const get_direct_inbox = async (
             c.type,
             c.created_at,
             c.created_by,
+            me.is_muted,
+            other_cp.nickname,
 
             u.sub AS other_user_sub,
             u.profile_name,
@@ -131,6 +133,8 @@ export const get_direct_inbox = async (
             c.type,
             c.created_at,
             c.created_by,
+            me.is_muted,
+            other_cp.nickname,
             u.sub,
             u.profile_name,
             u.first_name,
@@ -219,6 +223,131 @@ export const get_direct_inbox = async (
                 Number(
                     row.unread_count ?? 0
                 ),
+
+            is_muted: row.is_muted,
+
+            nickname: row.nickname,
         })
     );
+};
+
+
+/**
+ * The groups someone is in. Shaped like the direct chats, so the app can put them in one list.
+ *
+ * Unread is counted from last_read_message_id, and what happened in the group
+ * ("added Sam") does not count as unread.
+ */
+export const get_group_inbox = async (
+    current_user_sub: string
+): Promise<InboxConversation[]> => {
+
+    const result = await db.query(
+        `
+        SELECT
+            c.id, c.created_at, c.created_by, c.name, c.image_url,
+            me.is_muted,
+            to_jsonb(lm) AS last_message,
+            lm.sent_at AS last_message_sent_at,
+            lm.sender_name,
+            unread.count AS unread_count,
+            people.count AS member_count,
+            people.seen_count,
+            people.members
+
+        FROM conversations c
+
+        JOIN conversation_participants me
+            ON me.conversation_id = c.id
+           AND me.user_sub = $1
+           AND me.status = 'accepted'
+
+        JOIN LATERAL (
+            SELECT
+                m.id, m.conversation_id, m.sender_sub, m.content, m.message_type,
+                m.media_group_id, m.sent_at, m.is_read, m.status, m.status_created_on,
+                m.reply_to_id,
+                COALESCE(cp.nickname, u.profile_name) AS sender_name
+            FROM messages m
+            LEFT JOIN users u ON u.sub = m.sender_sub AND u.status = 'active'
+            LEFT JOIN conversation_participants cp
+                ON cp.conversation_id = c.id AND cp.user_sub = m.sender_sub
+            WHERE m.conversation_id = c.id
+              AND m.status = 'active'
+              AND m.sent_at >= me.joined_at
+              AND NOT EXISTS (
+                  SELECT 1 FROM message_deletions md
+                  WHERE md.message_id = m.id AND md.user_sub = $1
+              )
+            ORDER BY m.id DESC
+            LIMIT 1
+        ) lm ON true
+
+        CROSS JOIN LATERAL (
+            SELECT COUNT(*)::int AS count
+            FROM messages m
+            WHERE m.conversation_id = c.id
+              AND m.status = 'active'
+              AND m.id > COALESCE(me.last_read_message_id, 0)
+              AND m.sent_at >= me.joined_at
+              AND m.sender_sub <> $1
+              AND m.message_type <> 'system'
+        ) unread
+
+        CROSS JOIN LATERAL (
+            SELECT
+                COUNT(*)::int AS count,
+                COUNT(*) FILTER (
+                    WHERE cp.user_sub NOT IN ($1, lm.sender_sub)
+                      AND cp.last_read_message_id >= lm.id
+                )::int AS seen_count,
+                (jsonb_agg(
+                    jsonb_build_object(
+                        'sub', u.sub,
+                        'profile_name', u.profile_name,
+                        'firstName', u.first_name,
+                        'lastName', u.last_name,
+                        'profile_img_url', u.profile_img_url,
+                        'badge', u.badge,
+                        'avatar', u.avatar,
+                        'xp', u.xp
+                    )
+                    ORDER BY (cp.user_sub = $1), cp.joined_at, cp.id
+                ) FILTER (WHERE cp.user_sub <> $1)) AS members
+            FROM conversation_participants cp
+            JOIN users u ON u.sub = cp.user_sub AND u.status = 'active'
+            WHERE cp.conversation_id = c.id AND cp.status <> 'left'
+        ) people
+
+        WHERE c.type = 'group'
+        ORDER BY lm.sent_at DESC
+        `,
+        [current_user_sub]
+    );
+
+    return result.rows.map((row: any): InboxConversation => {
+        // through JSON the date lost its time zone, so take the one pg made
+        const { sender_name, ...last_message } = row.last_message;
+
+        return {
+            conversation: {
+                id: row.id,
+                type: "group",
+                created_at: row.created_at,
+                created_by: row.created_by,
+                name: row.name,
+                image_url: row.image_url,
+            },
+            other_user: null,
+            last_message: { ...last_message, sent_at: row.last_message_sent_at },
+            unread_count: row.unread_count,
+            is_muted: row.is_muted,
+            group: {
+                members: (row.members ?? []).slice(0, 3),
+                member_count: row.member_count,
+                last_sender_name: row.sender_name,
+                seen_count: row.seen_count,
+            },
+        };
+    });
 };

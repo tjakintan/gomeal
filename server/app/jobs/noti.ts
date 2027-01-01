@@ -16,6 +16,7 @@ import { blockedFilter } from "@/routes/user/block";
 import { APPROVED_POST_FILTER } from "@/routes/internal/moderation";
 import { get_user_streak, POSTED_TODAY_IN_REVIEW, STREAK_ALIVE } from "@/routes/user/streak";
 import { get_avatar_image } from "@/routes/user/avatar";
+import { get_group_title } from "@/routes/messages/group";
 
 /**
  * Notifications remain active for 3 months before being expired.
@@ -520,6 +521,7 @@ export const send_push_missed_message = () => {
                      AND cp.user_sub <> m.sender_sub
                     WHERE m.is_read = false
                       AND m.status = 'active'
+                      AND NOT cp.is_muted
                       AND NOT EXISTS (
                           SELECT 1 FROM message_deletions md
                           WHERE md.message_id = m.id
@@ -608,6 +610,112 @@ export const send_push_missed_message = () => {
             console.log(`[automated]=>missed_message_finished`);
         } catch (e) {
             console.error(`[automated]=>missed_message_error_${e}`);
+        }
+    });
+};
+
+/**
+ * The same for groups, at the same moments: 3 days, 14 days and a month after the
+ * oldest message they have not seen.
+ *
+ * A group message has many receivers, so how far someone is in this is kept in
+ * conversation_participants.missed_push_stage, and reading the group sets it back to 0.
+ * One push per group, whoever sent the messages. Nobody who muted it gets one.
+ */
+export const send_push_missed_group_message = () => {
+    cron.schedule("*/5 * * * *", async () => {
+        try {
+            const result = await db.query(`
+                WITH due AS (
+                    SELECT
+                        cp.id, cp.conversation_id, cp.user_sub,
+                        unseen.missed_count,
+                        unseen.last_sender_sub,
+                        CASE
+                            WHEN unseen.oldest <= NOW() - INTERVAL '1 month' THEN 3
+                            WHEN unseen.oldest <= NOW() - INTERVAL '14 days' THEN 2
+                            WHEN unseen.oldest <= NOW() - INTERVAL '3 days' THEN 1
+                            ELSE 0
+                        END AS stage
+                    FROM conversation_participants cp
+                    JOIN conversations c ON c.id = cp.conversation_id AND c.type = 'group'
+                    JOIN users u ON u.sub = cp.user_sub AND u.status = 'active'
+                    CROSS JOIN LATERAL (
+                        SELECT
+                            COUNT(*)::int AS missed_count,
+                            MIN(m.sent_at) AS oldest,
+                            (ARRAY_AGG(m.sender_sub ORDER BY m.id DESC))[1] AS last_sender_sub
+                        FROM messages m
+                        WHERE m.conversation_id = cp.conversation_id
+                          AND m.status = 'active'
+                          AND m.message_type <> 'system'
+                          AND m.sender_sub <> cp.user_sub
+                          AND m.id > COALESCE(cp.last_read_message_id, 0)
+                          AND m.sent_at >= cp.joined_at
+                          ${blockedFilter("cp.user_sub", "m.sender_sub")}
+                    ) unseen
+                    WHERE cp.status = 'accepted'
+                      AND NOT cp.is_muted
+                      AND cp.missed_push_stage < 3
+                      AND unseen.missed_count > 0
+                )
+                UPDATE conversation_participants cp
+                SET missed_push_stage = due.stage
+                FROM due
+                WHERE cp.id = due.id AND due.stage > cp.missed_push_stage
+                RETURNING cp.conversation_id, cp.user_sub AS receiver_sub,
+                          due.missed_count, due.last_sender_sub
+            `);
+
+            for (const row of result.rows) {
+                try {
+                    const [group_name, sender_image] = await Promise.all([
+                        get_group_title(row.conversation_id, row.receiver_sub),
+                        get_avatar_image(row.last_sender_sub),
+                    ]);
+                    // One card per group, and it is about the last person who sent something
+                    await db.query(
+                        `UPDATE notifications SET status = 'expired'
+                         WHERE receiver_sub = $1 AND conversation_id = $2
+                           AND action_type = 'missed_message' AND actor_sub <> $3`,
+                        [row.receiver_sub, row.conversation_id, row.last_sender_sub],
+                    );
+
+                    const profile_image_url =
+                        sender_image ?? (await get_user_profile_image(row.last_sender_sub));
+
+                    await create_system_notification(row.receiver_sub, "missed_message", {
+                        actor_sub: row.last_sender_sub,
+                        conversation_id: row.conversation_id,
+                    });
+
+                    getIO().to(row.receiver_sub).emit("missed-message-in-app", {
+                        conversation_id: Number(row.conversation_id),
+                        title: group_name,
+                        count: Number(row.missed_count),
+                        profile_image_url: profile_image_url ?? null,
+                    });
+
+                    await send_push_notification_to_user_devices({
+                        receiver_sub: row.receiver_sub,
+                        image_url: profile_image_url ?? undefined,
+                        title: "Missed message",
+                        body: row.missed_count > 1
+                            ? `${row.missed_count} new messages in ${group_name}.`
+                            : `1 new message in ${group_name}.`,
+                        thread_id: `conversation-${row.conversation_id}`,
+                        data: {
+                            type: "missed_message",
+                            sender_id: row.last_sender_sub,
+                            conversation_id: String(row.conversation_id),
+                        },
+                    });
+                } catch (e) {
+                    console.error(`[automated]=>missed_group_message_error_${row.receiver_sub}_${e}`);
+                }
+            }
+        } catch (e) {
+            console.error(`[automated]=>missed_group_message_error_${e}`);
         }
     });
 };

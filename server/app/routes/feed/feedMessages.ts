@@ -7,8 +7,10 @@ import {
     get_conversation_other_user_sub,
     get_direct_conversation_by_id,
 } from "@/routes/messages/conversation";
+import { get_conversation_access, get_conversation_details } from "@/routes/messages/group";
+import { can_message_user } from "@/routes/user/message_settings";
 import {
-    DirectConversationData,
+    ConversationData,
     MessageCursor,
     MessagePagination,
 } from "@/types/messages.types";
@@ -22,7 +24,7 @@ export const getDirectMessagesFromPostId = async (
     sender_sub: string,
     post_id: number,
     pagination: MessagePagination = DEFAULT_PAGINATION,
-): Promise<DirectConversationData | void> => {
+): Promise<ConversationData | void> => {
     try {
         const receiver_sub = await get_post_user_sub(post_id);
 
@@ -42,6 +44,10 @@ export const getDirectMessagesFromPostId = async (
         let isNew = false;
 
         if (!result) {
+            if (!await can_message_user(sender_sub, receiver_sub)) {
+                throw new Error("message_not_allowed");
+            }
+
             result = await start_direct_conversation(
                 sender_sub,
                 receiver_sub,
@@ -49,7 +55,9 @@ export const getDirectMessagesFromPostId = async (
             isNew = true;
         }
 
-        const { conversation, other_user } = result;
+        const { other_user } = result;
+        const details = await get_conversation_details(result.conversation.id, sender_sub);
+        const { conversation } = details;
 
         const messagePage = await get_messages(
             conversation.id,
@@ -58,7 +66,7 @@ export const getDirectMessagesFromPostId = async (
         );
 
         return {
-            conversation,
+            ...details,
             other_user,
             receiver_sub,
             sender_sub,
@@ -81,8 +89,29 @@ export const getDirectMessagesFromConversationId = async (
     sender_sub: string,
     conversation_id: number,
     pagination: MessagePagination = DEFAULT_PAGINATION,
-): Promise<DirectConversationData | void> => {
+): Promise<ConversationData | void> => {
     try {
+        const access = await get_conversation_access(conversation_id, sender_sub);
+
+        if (access?.type === "group") {
+            const details = await get_conversation_details(conversation_id, sender_sub);
+            const page = await get_messages(
+                conversation_id,
+                sender_sub,
+                pagination,
+                { skipAccessCheck: true, since: access.joined_at },
+            );
+
+            return {
+                ...details,
+                ...page,
+                other_user: null,
+                receiver_sub: null,
+                sender_sub,
+                isNew: false,
+            };
+        }
+
         const result = await get_direct_conversation_by_id(
             conversation_id,
             sender_sub,
@@ -90,7 +119,9 @@ export const getDirectMessagesFromConversationId = async (
 
         if (!result) throw new Error("conversation_not_found");
 
-        const { conversation, other_user, receiver_sub } = result;
+        const { other_user, receiver_sub } = result;
+        const details = await get_conversation_details(conversation_id, sender_sub);
+        const { conversation } = details;
 
         // Access was fully verified above, so skip the re-check.
         const messagePage = await get_messages(
@@ -101,7 +132,7 @@ export const getDirectMessagesFromConversationId = async (
         );
 
         return {
-            conversation,
+            ...details,
             other_user,
             receiver_sub,
             sender_sub,
@@ -124,7 +155,7 @@ export const getDirectMessagesFromReceiverSub = async (
     sender_sub: string,
     receiver_sub: string,
     pagination: MessagePagination = DEFAULT_PAGINATION,
-): Promise<DirectConversationData | void> => {
+): Promise<ConversationData | void> => {
     try {
         if (!receiver_sub) {
             throw new Error("receiver_not_found");
@@ -142,6 +173,10 @@ export const getDirectMessagesFromReceiverSub = async (
         let isNew = false;
 
         if (!result) {
+            if (!await can_message_user(sender_sub, receiver_sub)) {
+                throw new Error("message_not_allowed");
+            }
+
             result = await start_direct_conversation(
                 sender_sub,
                 receiver_sub,
@@ -149,7 +184,9 @@ export const getDirectMessagesFromReceiverSub = async (
             isNew = true;
         }
 
-        const { conversation, other_user } = result;
+        const { other_user } = result;
+        const details = await get_conversation_details(result.conversation.id, sender_sub);
+        const { conversation } = details;
 
         const messagePage = await get_messages(
             conversation.id,
@@ -158,7 +195,7 @@ export const getDirectMessagesFromReceiverSub = async (
         );
 
         return {
-            conversation,
+            ...details,
             other_user,
             receiver_sub,
             sender_sub,

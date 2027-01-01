@@ -4,10 +4,12 @@ import { delete_notification, get_notifications_page, mark_notifications_read } 
 import { get_leaderboard_rankings } from "./leaderboard";
 import { get_missed_rewards, get_reward_user_action, mark_rewards_shown } from "./reward";
 import { block_user, get_blocked_users, remove_blocked_user } from "./block";
-import { get_direct_inbox } from "../messages/inbox";
+import { get_direct_inbox, get_group_inbox } from "../messages/inbox";
 import { _update_user_profile } from "./update";
 import { delete_push_token, insert_push_token } from "../../services/push";
 import { update_notification_settings } from "./notification_settings";
+import { get_message_settings, MAX_SELECTED_USERS, update_message_settings } from "./message_settings";
+import { MESSAGE_ACCESS } from "@/types/message_settings.types";
 import { getUsers } from "./getUser";
 
 import { get_streak_days, get_user_streak, set_streak_timezone } from "./streak";
@@ -138,14 +140,18 @@ export function user_sockets(io: Server) {
             }
         });
 
-        socket.on("get-inbox", async (_data, callback) => {
+        // Versions of the app from before groups can't show them, so they have to be asked for
+        socket.on("get-inbox", async (data, callback) => {
             if (!user_sub) {
                 return callback?.({ error: "request_failed_missing_body" });
             }
 
             try {
-                const inbox = await get_direct_inbox(user_sub);
-                callback?.({ inbox });
+                const [direct, groups] = await Promise.all([
+                    get_direct_inbox(user_sub),
+                    data?.groups === true ? get_group_inbox(user_sub) : [],
+                ]);
+                callback?.({ inbox: [...direct, ...groups] });
             } catch (err) {
                 console.error("[socket:get-inbox]_failed", { user_sub, err });
                 callback?.({ error: "failed_to_get_inbox" });
@@ -223,6 +229,51 @@ export function user_sockets(io: Server) {
             } catch (err) {
                 console.error("Update notification settings error:", err);
                 callback?.({ error: "failed_to_update_notification_settings" });
+            }
+        });
+
+        socket.on("get-message-settings", async (_data, callback) => {
+            if (!user_sub) return callback?.({ error: "request_failed_missing_body" });
+
+            try {
+                callback?.({ settings: await get_message_settings(user_sub) });
+            } catch (err) {
+                console.error("[socket:get-message-settings]_failed", { user_sub, err });
+                callback?.({ error: "failed_to_get_message_settings" });
+            }
+        });
+
+        socket.on("update-message-settings", async (data, callback) => {
+            if (!user_sub) return callback?.({ error: "request_failed_missing_body" });
+
+            const { messageAccess, groupAccess, messageUsers, groupUsers } = data ?? {};
+
+            const validAccess = (value: unknown) =>
+                value === undefined || (MESSAGE_ACCESS as readonly unknown[]).includes(value);
+
+            const validUsers = (value: unknown) =>
+                value === undefined || (
+                    Array.isArray(value) &&
+                    value.length <= MAX_SELECTED_USERS &&
+                    value.every((sub) => typeof sub === "string" && sub.length > 0 && sub.length <= 100)
+                );
+
+            if (![messageAccess, groupAccess].every(validAccess)) {
+                return callback?.({ error: "invalid_message_access" });
+            }
+
+            if (![messageUsers, groupUsers].every(validUsers)) {
+                return callback?.({ error: "invalid_message_users" });
+            }
+
+            try {
+                const settings = await update_message_settings(user_sub, {
+                    messageAccess, groupAccess, messageUsers, groupUsers,
+                });
+                callback?.({ settings });
+            } catch (err) {
+                console.error("[socket:update-message-settings]_failed", { user_sub, err });
+                callback?.({ error: "failed_to_update_message_settings" });
             }
         });
 

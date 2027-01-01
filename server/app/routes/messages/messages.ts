@@ -3,6 +3,8 @@ import { PoolClient } from "pg";
 
 import { is_user_blocked } from "../user/block";
 import { get_conversation_other_user_sub } from "./conversation";
+import { get_conversation_access } from "./group";
+import { can_message_user } from "../user/message_settings";
 
 import {
     Message,
@@ -23,7 +25,8 @@ export const get_messages = async (
     conversation_id: number,
     current_user_sub: string,
     pagination: MessagePagination = { cursor: null, limit: 30 },
-    opts: { skipAccessCheck?: boolean } = {},
+    /** `since`: nothing from before it. For groups, that is when they joined. */
+    opts: { skipAccessCheck?: boolean; since?: Date | null } = {},
 ): Promise<MessagePage> => {
 
     const { cursor, anchor_id } = pagination;
@@ -45,27 +48,18 @@ export const get_messages = async (
         }
     }
 
-
-    const other_user_sub =
-        await get_conversation_other_user_sub(
-            conversation_id,
-            current_user_sub,
-        );
-
-    if (!other_user_sub) {
-        throw new Error("conversation_user_not_found");
-    }
-
-    if (await is_user_blocked(current_user_sub, other_user_sub)) {
-        throw new Error("user_blocked");
-    }
+    // Someone who left a group only comes back when they are added again
+    const since = opts.since ?? null;
 
     await db.query(
         `UPDATE conversation_participants
          SET status = 'accepted'
          WHERE conversation_id = $1
            AND user_sub = $2
-           AND status = 'left'`,
+           AND status = 'left'
+           AND EXISTS (
+               SELECT 1 FROM conversations c WHERE c.id = $1 AND c.type = 'direct'
+           )`,
         [conversation_id, current_user_sub],
     );
 
@@ -143,6 +137,8 @@ export const get_messages = async (
                   ($3::timestamptz, $4::bigint)
            )
 
+           AND ($6::timestamp IS NULL OR m.sent_at >= $6::timestamp)
+
          ORDER BY m.sent_at DESC, m.id DESC
          LIMIT $5`,
         [
@@ -151,6 +147,7 @@ export const get_messages = async (
             cursor?.sent_at ?? null,
             cursor?.id ?? null,
             pageSize + 1,
+            since,
         ],
     );
 
@@ -251,6 +248,25 @@ export const get_message_receiver_sub = async (
 };
 
 
+/** Throws when they can't send here. Returns whether it is a group. */
+export const check_can_send = async (
+    sender_sub: string,
+    conversation_id: number,
+): Promise<boolean> => {
+    const access = await get_conversation_access(conversation_id, sender_sub);
+    if (!access) throw new Error("conversation_not_found");
+    if (access.type === "group") return true;
+
+    const receiver_sub = await get_conversation_other_user_sub(conversation_id, sender_sub);
+    if (!receiver_sub) throw new Error("receiver_not_found");
+
+    if (await is_user_blocked(sender_sub, receiver_sub)) throw new Error("user_blocked");
+    if (!await can_message_user(sender_sub, receiver_sub)) throw new Error("message_not_allowed");
+
+    return false;
+};
+
+
 export const insert_message = async (
     sender_sub: string,
     conversation_id: number,
@@ -265,41 +281,8 @@ export const insert_message = async (
     client?: PoolClient,
 ): Promise<Message> => {
 
-    const receiver_sub =
-        await get_conversation_other_user_sub(
-            conversation_id,
-            sender_sub
-        );
-
-    if (!receiver_sub) {
-        throw new Error(
-            "receiver_not_found"
-        );
-    }
-
-    const is_blocked =
-        await is_user_blocked(
-            sender_sub,
-            receiver_sub
-        );
-
-    if (is_blocked) {
-        throw new Error("user_blocked");
-    }
-
     const runner = client ?? db;
-
-    await runner.query(
-        `UPDATE conversation_participants
-            SET status = 'accepted'
-            WHERE conversation_id = $1
-            AND user_sub = $2
-            AND status = 'left'`,
-        [
-            conversation_id,
-            receiver_sub,
-        ]
-    );
+    const is_group = await check_can_send(sender_sub, conversation_id);
 
     if (reply_to_id) {
         const check = await runner.query(
@@ -325,18 +308,29 @@ export const insert_message = async (
         `INSERT INTO messages (
             conversation_id, sender_sub, content, message_type,
             media_group_id, file_name, file_size, duration_ms, waveform,
-            reply_to_id
+            reply_to_id, is_read
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         RETURNING *`,
         [
             conversation_id, sender_sub, content, message_type,
             media_group_id ?? null, file_name ?? null, file_size ?? null,
             voice.duration_ms, voice.waveform,
             reply_to_id ?? null,
+            // one reader fits in is_read; groups keep who has seen it per person
+            is_group,
         ]
     );
 
+    if (is_group) {
+        // You have seen what you sent yourself
+        await runner.query(
+            `UPDATE conversation_participants
+             SET last_read_message_id = $3, missed_push_stage = 0
+             WHERE conversation_id = $1 AND user_sub = $2`,
+            [conversation_id, sender_sub, result.rows[0].id]
+        );
+    }
 
     return result.rows[0];
 };
@@ -544,6 +538,67 @@ export const search_messages = async (
         LIMIT $4
         `,
         [current_user_sub, pattern, per_conversation, limit],
+    );
+
+    return result.rows;
+};
+
+
+/** The same search in groups. The profile is the one of the sender. */
+export const search_group_messages = async (
+    current_user_sub: string,
+    query: string,
+    limit = 30,
+    per_conversation = 3,
+): Promise<MessageSearchRow[]> => {
+    const q = query.trim();
+    if (q.length < 3) return [];
+
+    const result = await db.query(
+        `
+        SELECT * FROM (
+            SELECT
+                m.id AS message_id,
+                m.conversation_id,
+                m.sender_sub,
+                m.content,
+                m.message_type,
+                m.sent_at,
+                true AS is_group,
+                c.name AS group_name,
+
+                u.sub AS other_user_sub,
+                u.profile_name, u.first_name, u.last_name,
+                u.profile_img_url, u.badge, u.avatar,
+                u.xp, u.level, u.bio, u.tag_color, u.favorite_food,
+
+                ROW_NUMBER() OVER (
+                    PARTITION BY m.conversation_id
+                    ORDER BY m.sent_at DESC, m.id DESC
+                ) AS rn
+            FROM messages m
+            JOIN conversations c
+              ON c.id = m.conversation_id AND c.type = 'group'
+            JOIN conversation_participants me
+              ON me.conversation_id = c.id
+             AND me.user_sub = $1
+             AND me.status = 'accepted'
+             AND m.sent_at >= me.joined_at
+            JOIN users u
+              ON u.sub = m.sender_sub AND u.status = 'active'
+            WHERE m.status = 'active'
+              AND m.message_type IN ('text', 'link')
+              AND m.content ILIKE $2 ESCAPE '\\'
+              AND NOT EXISTS (
+                  SELECT 1 FROM message_deletions md
+                  WHERE md.message_id = m.id AND md.user_sub = $1
+              )
+        ) t
+        WHERE t.rn <= $3
+        ORDER BY t.sent_at DESC
+        LIMIT $4
+        `,
+        [current_user_sub, `%${escapeLike(q)}%`, per_conversation, limit],
     );
 
     return result.rows;

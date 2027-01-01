@@ -1,5 +1,4 @@
 import { Server, Socket } from "socket.io";
-import { create_notification } from "../user/notification";
 import {
     delete_direct_conversation,
     get_conversation_other_user_sub
@@ -11,20 +10,24 @@ import {
 } from "../feed/feedMessages";
 import {
     delete_message_for_user,
-    get_message_group_image_urls,
     insert_message,
     insert_messages_transactionally,
     mark_message_read,
+    search_group_messages,
     search_messages
 } from "./messages";
 import {
-    push_alert_user_device
-} from "../../services/push";
-import {
-    get_user_profile_name,
-    get_user_profile_image
-} from "../user/getProfile";
+    get_conversation_access,
+    get_other_member_subs,
+    KNOWN_ERRORS,
+    mark_group_read
+} from "./group";
+import { deliver_messages } from "./deliver";
 import { MessageType } from "@/types/messages.types";
+
+/** The code of an error the app shows something for, or `fallback`. */
+const error_code = (err: unknown, fallback: string): string =>
+    err instanceof Error && KNOWN_ERRORS.has(err.message) ? err.message : fallback;
 
 export function message_sockets(io: Server) {
 
@@ -135,7 +138,7 @@ export function message_sockets(io: Server) {
                 });
 
                 callback?.({
-                    error: "failed_to_get_convo",
+                    error: error_code(err, "failed_to_get_convo"),
                 });
             }
         });
@@ -321,117 +324,7 @@ export function message_sockets(io: Server) {
                     message,
                 });
 
-                const receiver_sub =
-                    await get_conversation_other_user_sub(
-                        Number(conversation_id),
-                        user_sub
-                    );
-
-                /*
-                * Notify sender
-                */
-                io.to(user_sub).emit(
-                    `new_message_${conversation_id}`,
-                    { message }
-                );
-
-                io.to(user_sub).emit(
-                    "inbox-updated",
-                    { conversation_id }
-                );
-
-                /*
-                * Notify receiver
-                */
-                if (receiver_sub) {
-
-                    io.to(receiver_sub).emit(
-                        `new_message_${conversation_id}`,
-                        { message }
-                    );
-
-                    io.to(receiver_sub).emit(
-                        "inbox-updated",
-                        { conversation_id }
-                    );
-
-                    const notification =
-                        await create_notification({
-                            receiver_sub,
-                            actor_sub: user_sub,
-                            action_type: "message",
-                            conversation_id,
-                        });
-
-                    if (notification) {
-
-                        io.to(receiver_sub).emit(
-                            "new-notification"
-                        );
-
-                        const sender_name = await get_user_profile_name(user_sub);
-                        const profile_image_url = await get_user_profile_image(user_sub);
-
-                        let body: string;
-
-                        switch (message_type) {
-                            case "image":
-                                body = "Sent you an image";
-                                break;
-                            case "gif":
-                                body = "Sent you a GIF";
-                                break;
-                            case "video":
-                                body = "Sent you a video";
-                                break;
-                            case "voice":
-                                body = "Sent you a voice message";
-                                break;
-                            case "file":
-                                body = "Sent you a file";
-                                break;
-                            case "link":
-                                body = "Sent you a link";
-                                break;
-                            default:
-                                body = content.slice(0, 80);
-                                break;
-                        }
-
-                        let image_urls: string[] = [];
-
-                        if (message_type === "image") {
-                            image_urls = media_group_id
-                                ? await get_message_group_image_urls(
-                                    Number(conversation_id),
-                                    media_group_id,
-                                    user_sub,
-                                )
-                                : [content];
-                        }
-
-                        await push_alert_user_device(io, {
-                            receiver_sub,
-                            title: sender_name,
-                            body,
-                            message_type,
-                            content,
-                            count: 1,
-                            image_urls,
-                            data: {
-                                type: "message",
-                                sender_id: user_sub,
-                                conversation_id: String(conversation_id),
-                                message_id: String(message.id),
-                                profile_image_url,
-                                ...(media_group_id
-                                    ? { media_group_id }
-                                    : {}),
-                            },
-                        });
-
-                    }
-                }
+                await deliver_messages(io, user_sub, Number(conversation_id), [message]);
 
             } catch (err) {
 
@@ -449,7 +342,7 @@ export function message_sockets(io: Server) {
                 );
 
                 callback?.({
-                    error: "failed_to_send_message",
+                    error: error_code(err, "failed_to_send_message"),
                 });
             }
         });
@@ -557,23 +450,6 @@ export function message_sockets(io: Server) {
                 }
 
                 /*
-                * Resolve the recipient BEFORE inserting messages.
-                * This also helps ensure the sender belongs to the conversation,
-                * provided get_conversation_other_user_sub enforces membership.
-                */
-                const receiver_sub =
-                    await get_conversation_other_user_sub(
-                        conversationId,
-                        user_sub,
-                    );
-
-                if (!receiver_sub) {
-                    return callback?.({
-                        error: "conversation_not_found",
-                    });
-                }
-
-                /*
                 * Insert every message before dispatching any notification.
                 */
                 const insertedMessages = await insert_messages_transactionally(
@@ -600,113 +476,7 @@ export function message_sockets(io: Server) {
                     messages: insertedMessages,
                 });
 
-                /*
-                * Notify sender and recipient using your existing event names.
-                */
-                for (const message of insertedMessages) {
-                    io.to(user_sub).emit(
-                        `new_message_${conversationId}`,
-                        { message },
-                    );
-
-                    io.to(receiver_sub).emit(
-                        `new_message_${conversationId}`,
-                        { message },
-                    );
-                }
-
-                io.to(user_sub).emit("inbox-updated", {
-                    conversation_id: conversationId,
-                });
-
-                io.to(receiver_sub).emit("inbox-updated", {
-                    conversation_id: conversationId,
-                });
-
-                /*
-                * Collect the complete image group from the inserted batch.
-                * No additional database query is needed.
-                */
-                const image_urls = insertedMessages
-                    .filter(
-                        (message) => message.message_type === "image",
-                    )
-                    .map((message) => message.content)
-                    .filter(
-                        (url): url is string =>
-                            typeof url === "string" &&
-                            /^https:\/\/\S+$/i.test(url),
-                    );
-
-                /*
-                * Create ONE in-app notification for the batch.
-                */
-                const notification = await create_notification({
-                    receiver_sub,
-                    actor_sub: user_sub,
-                    action_type: "message",
-                    conversation_id: conversationId,
-                });
-
-                if (notification) {
-                    io.to(receiver_sub).emit("new-notification");
-
-                    const sender_name = await get_user_profile_name(user_sub);
-                    const profile_image_url = await get_user_profile_image(user_sub);
-
-                    let body: string;
-
-                    if (image_urls.length > 1) {
-                        body = `Sent you ${image_urls.length} images`;
-                    } else if (image_urls.length === 1) {
-                        body = "Sent you an image";
-                    } else {
-                        const firstMessage = insertedMessages[0];
-
-                        switch (firstMessage.message_type) {
-                            case "gif":
-                                body = "Sent you a GIF";
-                                break;
-                            case "video":
-                                body = "Sent you a video";
-                                break;
-                            case "voice":
-                                body = "Sent you a voice message";
-                                break;
-                            case "file":
-                                body = "Sent you a file";
-                                break;
-                            default:
-                                body = firstMessage.content.slice(0, 80);
-                                break;
-                        }
-                    }
-
-                    await push_alert_user_device(io, {
-                        receiver_sub,
-                        title: sender_name,
-                        body,
-                        message_type: insertedMessages[0].message_type,
-                        content: insertedMessages[0].content,
-                        count: insertedMessages.filter(m => m.message_type === insertedMessages[0].message_type).length,
-                        image_urls,
-                        data: {
-                            type: "message",
-                            sender_id: user_sub,
-                            conversation_id: String(conversationId),
-                            message_id: String(
-                                insertedMessages[0].id,
-                            ),
-                            profile_image_url,
-                            ...(insertedMessages[0].media_group_id
-                                ? {
-                                    media_group_id:
-                                        insertedMessages[0].media_group_id,
-                                }
-                                : {}),
-                        },
-                    });
-                }
+                await deliver_messages(io, user_sub, conversationId, insertedMessages);
             } catch (err) {
                 console.error(
                     "[socket:send-message-batch]_failed",
@@ -719,7 +489,7 @@ export function message_sockets(io: Server) {
                 );
 
                 callback?.({
-                    error: "failed_to_send_message_batch",
+                    error: error_code(err, "failed_to_send_message_batch"),
                 });
             }
         });
@@ -733,6 +503,28 @@ export function message_sockets(io: Server) {
             }
 
             try {
+                const access = await get_conversation_access(Number(conversation_id), user_sub);
+
+                if (access?.type === "group") {
+                    const last_read_message_id = await mark_group_read(Number(conversation_id), user_sub);
+                    callback?.({ success: true });
+                    if (last_read_message_id === null) return;
+
+                    io.to(user_sub).emit("inbox-updated", { conversation_id });
+
+                    // No inbox-updated for the others: with many people in a group,
+                    // everyone who reads would have everyone load their whole inbox
+                    const others = await get_other_member_subs(Number(conversation_id), user_sub);
+                    if (others.length > 0) {
+                        io.to(others).emit(`messages-read-${conversation_id}`, {
+                            conversation_id,
+                            reader_sub: user_sub,
+                            last_read_message_id,
+                        });
+                    }
+                    return;
+                }
+
                 await mark_message_read(conversation_id, user_sub);
 
                 callback?.({ success: true });
@@ -758,22 +550,32 @@ export function message_sockets(io: Server) {
         });
         
         socket.on("typing-start", async (data) => {
-            const { conversation_id } = data;
+            const { conversation_id } = data ?? {};
             if (!user_sub || !conversation_id) return;
 
-            const receiver_sub = await get_conversation_other_user_sub(conversation_id, user_sub);
-            if (receiver_sub) {
-                io.to(receiver_sub).emit(`typing-start_${conversation_id}`, { user_sub });
+            try {
+                const others = await get_other_member_subs(Number(conversation_id), user_sub);
+                // to([]) is everyone who is connected
+                if (others.length > 0) {
+                    io.to(others).emit(`typing-start_${conversation_id}`, { user_sub });
+                }
+            } catch (err) {
+                console.error("[socket:typing-start]_failed", { user_sub, conversation_id, err });
             }
         });
 
         socket.on("typing-stop", async (data) => {
-            const { conversation_id } = data;
+            const { conversation_id } = data ?? {};
             if (!user_sub || !conversation_id) return;
 
-            const receiver_sub = await get_conversation_other_user_sub(conversation_id, user_sub);
-            if (receiver_sub) {
-                io.to(receiver_sub).emit(`typing-stop_${conversation_id}`, { user_sub });
+            try {
+                const others = await get_other_member_subs(Number(conversation_id), user_sub);
+                // to([]) is everyone who is connected
+                if (others.length > 0) {
+                    io.to(others).emit(`typing-stop_${conversation_id}`, { user_sub });
+                }
+            } catch (err) {
+                console.error("[socket:typing-stop]_failed", { user_sub, conversation_id, err });
             }
         });
 
@@ -816,7 +618,13 @@ export function message_sockets(io: Server) {
             }
 
             try {
-                const results = await search_messages(user_sub, query);
+                const [direct, groups] = await Promise.all([
+                    search_messages(user_sub, query),
+                    data?.groups === true ? search_group_messages(user_sub, query) : [],
+                ]);
+                const results = [...direct, ...groups].sort(
+                    (a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime()
+                );
                 callback?.({ results });
             } catch (err) {
                 console.error("[socket:search-messages]_failed", { user_sub, err });
