@@ -211,7 +211,7 @@ export type ConversationDetails = Pick<
     "conversation" | "members" | "is_muted" | "can_message"
 >;
 
-export type ConversationMediaKind = "media" | "links";
+export type ConversationMediaKind = "media" | "links" | "files";
 
 export type MessageSearchRow = {
     message_id: number;

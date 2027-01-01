@@ -214,7 +214,7 @@ export function group_sockets(io: Server) {
         });
 
         on("get-conversation-media", async (me, data) => {
-            if (data.kind !== "media" && data.kind !== "links") invalid();
+            if (!["media", "links", "files"].includes(data.kind)) invalid();
             return get_conversation_media(
                 read_id(data.conversation_id),
                 me,

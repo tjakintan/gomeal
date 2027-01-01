@@ -545,9 +545,10 @@ const VISIBLE_MESSAGE = `
 const MEDIA_TYPES: Record<ConversationMediaKind, string[]> = {
     media: ["image", "video", "gif"],
     links: ["link"],
+    files: ["file"],
 };
 
-/** The photos, videos and GIFs, or the links, of a chat. Newest first. */
+/** The photos, videos and GIFs, the links, or the files of a chat. Newest first. */
 export const get_conversation_media = async (
     conversation_id: number,
     user_sub: string,
@@ -559,7 +560,7 @@ export const get_conversation_media = async (
 
     const result = await db.query(
         `SELECT m.id, m.conversation_id, m.sender_sub, m.content, m.message_type, m.media_group_id,
-                m.sent_at, m.status
+                m.sent_at, m.status, m.file_name, m.file_size
          FROM messages m
          WHERE ${VISIBLE_MESSAGE}
            AND m.message_type = ANY($3::text[])
