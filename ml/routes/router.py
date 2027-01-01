@@ -83,7 +83,7 @@ async def trends_route(user_sub: str, limit: int):
         
         trending_posts_ids = _post_trends(
             user_sub=user_sub,
-            limit=5,
+            limit=10,
         )
         trending_users_subs = _user_trends(
             user_sub=user_sub,

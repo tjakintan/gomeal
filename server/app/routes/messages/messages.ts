@@ -10,21 +10,41 @@ import {
     MessageInput,
     MessagePage,
     MessagePagination,
+    MessageSearchRow,
     MessageType,
 } from "@/types/messages.types";
 
 import { sanitize_voice_meta } from "@/utils/audio";
 
+const MAX_JUMP_PAGE = 300;
+const ANCHOR_CONTEXT = 15;
 
 export const get_messages = async (
     conversation_id: number,
     current_user_sub: string,
-    pagination: MessagePagination = {
-        cursor: null,
-        limit: 30,
-    }
+    pagination: MessagePagination = { cursor: null, limit: 30 },
+    opts: { skipAccessCheck?: boolean } = {},
 ): Promise<MessagePage> => {
-    const { cursor, limit } = pagination;
+
+    const { cursor, anchor_id } = pagination;
+    let limit = pagination.limit;
+    let maxPageSize = 100;
+
+    if (!opts.skipAccessCheck) {
+        const other_user_sub = await get_conversation_other_user_sub(
+            conversation_id,
+            current_user_sub,
+        );
+
+        if (!other_user_sub) {
+            throw new Error("conversation_user_not_found");
+        }
+
+        if (await is_user_blocked(current_user_sub, other_user_sub)) {
+            throw new Error("user_blocked");
+        }
+    }
+
 
     const other_user_sub =
         await get_conversation_other_user_sub(
@@ -49,10 +69,33 @@ export const get_messages = async (
         [conversation_id, current_user_sub],
     );
 
-    // Enforce a reasonable server-side page size.
+    if (anchor_id && !cursor) {
+        const count = await db.query(
+            `SELECT COUNT(*)::int AS n
+             FROM messages m
+             JOIN messages a
+               ON a.id = $3 AND a.conversation_id = $1
+             WHERE m.conversation_id = $1
+               AND m.status = 'active'
+               AND NOT EXISTS (
+                   SELECT 1 FROM message_deletions md
+                   WHERE md.message_id = m.id AND md.user_sub = $2
+               )
+               AND (m.sent_at, m.id) >= (a.sent_at, a.id)`,
+            [conversation_id, current_user_sub, anchor_id],
+        );
+
+        const n: number = count.rows[0]?.n ?? 0;
+
+        if (n > 0 && n + ANCHOR_CONTEXT <= MAX_JUMP_PAGE) {
+            limit = n + ANCHOR_CONTEXT;
+            maxPageSize = MAX_JUMP_PAGE;
+        }
+    }
+
     const pageSize = Math.min(
         Math.max(Math.floor(limit) || 40, 1),
-        100,
+        maxPageSize,
     );
 
     const result = await db.query(
@@ -435,4 +478,73 @@ export const get_message_group_image_urls = async (
                 typeof url === "string" &&
                 /^https:\/\/\S+$/i.test(url),
         );
+};
+
+const escapeLike = (s: string) => s.replace(/[\\%_]/g, "\\$&");
+
+export const search_messages = async (
+    current_user_sub: string,
+    query: string,
+    limit = 30,
+    per_conversation = 3,
+): Promise<MessageSearchRow[]> => {
+    const q = query.trim();
+    if (q.length < 3) return [];
+
+    const pattern = `%${escapeLike(q)}%`;
+
+    const result = await db.query(
+        `
+        SELECT * FROM (
+            SELECT
+                m.id AS message_id,
+                m.conversation_id,
+                m.sender_sub,
+                m.content,
+                m.message_type,
+                m.sent_at,
+
+                u.sub AS other_user_sub,
+                u.profile_name, u.first_name, u.last_name,
+                u.profile_img_url, u.badge, u.avatar,
+                u.xp, u.level, u.bio, u.tag_color, u.favorite_food,
+
+                ROW_NUMBER() OVER (
+                    PARTITION BY m.conversation_id
+                    ORDER BY m.sent_at DESC, m.id DESC
+                ) AS rn
+            FROM messages m
+            JOIN conversations c
+              ON c.id = m.conversation_id AND c.type = 'direct'
+            JOIN conversation_participants me
+              ON me.conversation_id = c.id
+             AND me.user_sub = $1
+             AND me.status = 'accepted'
+            JOIN conversation_participants other_cp
+                ON other_cp.conversation_id = c.id
+                AND other_cp.user_sub != $1
+                AND other_cp.status != 'left'
+            JOIN users u
+              ON u.sub = other_cp.user_sub AND u.status = 'active'
+            WHERE m.status = 'active'
+              AND m.message_type IN ('text', 'link')
+              AND m.content ILIKE $2 ESCAPE '\\'
+              AND NOT EXISTS (
+                  SELECT 1 FROM message_deletions md
+                  WHERE md.message_id = m.id AND md.user_sub = $1
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM user_blocks ub
+                  WHERE (ub.blocker_sub = $1 AND ub.blocked_sub = u.sub)
+                     OR (ub.blocker_sub = u.sub AND ub.blocked_sub = $1)
+              )
+        ) t
+        WHERE t.rn <= $3
+        ORDER BY t.sent_at DESC
+        LIMIT $4
+        `,
+        [current_user_sub, pattern, per_conversation, limit],
+    );
+
+    return result.rows;
 };

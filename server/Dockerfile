@@ -5,6 +5,7 @@ RUN apt-get update \
         ffmpeg \
         fontconfig \
         fonts-dejavu-core \
+        tree \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /

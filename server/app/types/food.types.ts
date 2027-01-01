@@ -1,3 +1,4 @@
+import { Video } from "./media.types";
 
 // General Information
 export type MediaType = "image" | "video";
@@ -9,6 +10,7 @@ export type DishInfoData = {
     dish_name: string;
     dish_description: string;
     dish_difficulty: "Easy" | "Medium" | "Hard" | "";
+    dish_video?: Video | null;
 };
 
 // Units
@@ -22,6 +24,31 @@ export type Ingredient = {
     source: string | null;
     category: string | null;
     media_url: string | null;
+    price?: number | null; 
+};
+
+
+export type TrendingCursor = {
+    occurrence_count: number;
+    id: number;
+};
+
+export type TrendingIngredient = {
+    id: number;
+    name: string;
+    normalized_name: string | null;
+    source: string | null;
+    category: string | null;
+    media_url: string | null;
+    price?: number | null; 
+    occurrence_count: number;
+    post_count: number;
+};
+
+export type TrendingIngredientPage = {
+    ingredients: TrendingIngredient[];
+    hasMore: boolean;
+    nextCursor: TrendingCursor | null;
 };
 
 export type IngredientInput = Ingredient & {

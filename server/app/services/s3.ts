@@ -1,4 +1,8 @@
-import { CONTENT_EXTENSIONS, S3ContentType } from "@/types/media.types";
+import {
+    CONTENT_EXTENSIONS,
+    S3ContentType,
+} from "@/types/media.types";
+
 import {
     S3Client,
     PutObjectCommand,
@@ -9,27 +13,27 @@ import {
 } from "@aws-sdk/s3-request-presigner";
 
 
-const S3_BUCKET =
-    process.env.S3_BUCKET_NAME;
+const S3_BUCKET = process.env.S3_BUCKET_NAME;
 
 
 const s3Client = new S3Client({
     region: process.env.AWS_REGION,
-    requestChecksumCalculation:
-        "WHEN_REQUIRED",
-    responseChecksumValidation:
-        "WHEN_REQUIRED",
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
 });
 
 
-const s3 = async (
-    folder: string,
-    contentType: S3ContentType =
-        "image/jpeg"
-): Promise<{
+export interface PresignResult {
     presignedUrl: string;
     s3Url: string;
-}> => {
+};
+
+
+export const s3Key = async (
+    key: string,
+    contentType: S3ContentType =
+        "image/jpeg"
+): Promise<PresignResult> => {
 
     if (!S3_BUCKET) {
         throw new Error(
@@ -37,22 +41,12 @@ const s3 = async (
         );
     }
 
-
-    const extension =
-        CONTENT_EXTENSIONS[contentType];
-
-
-    const key =
-        `${folder}/${Date.now()}.${extension}`;
-
-
     const command =
         new PutObjectCommand({
             Bucket: S3_BUCKET,
             Key: key,
             ContentType: contentType,
         });
-
 
     const presignedUrl =
         await getSignedUrl(
@@ -63,12 +57,25 @@ const s3 = async (
             }
         );
 
-
     return {
         presignedUrl,
-        s3Url:
-            `https://${S3_BUCKET}.s3.amazonaws.com/${key}`,
+        s3Url: `https://${S3_BUCKET}.s3.amazonaws.com/${key}`,
     };
+};
+
+
+const s3 = async (
+    folder: string,
+    contentType: S3ContentType = "image/jpeg"
+): Promise<PresignResult> => {
+
+    const extension =
+        CONTENT_EXTENSIONS[contentType];
+
+    return s3Key(
+        `${folder}/${Date.now()}.${extension}`,
+        contentType
+    );
 };
 
 

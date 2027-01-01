@@ -112,7 +112,8 @@ FEED_SCOPE_REGISTRY: dict[str, ScopeConfig] = {
         "family": "dish_type",
         "strong_keywords": [
             "lunch", "sandwich", "wrap", "salad", "panini",
-            "burrito bowl", "grain bowl", "quesadilla"
+            "burrito bowl", "grain bowl", "quesadilla",
+            "burger", "hamburger", "cheeseburger"
         ],
         "weak_keywords": [
             "bowl", "midday", "packed lunch", "lunchbox", "light meal"
@@ -241,7 +242,8 @@ FEED_SCOPE_REGISTRY: dict[str, ScopeConfig] = {
         "strong_keywords": [
             "comfort food", "mac and cheese", "mac & cheese", "pot pie",
             "meatloaf", "mashed potatoes", "grilled cheese", "chicken noodle",
-            "casserole", "fried chicken", "biscuits and gravy"
+            "casserole", "fried chicken", "biscuits and gravy",
+            "burger", "hamburger", "cheeseburger"
         ],
         "weak_keywords": [
             "creamy", "cheesy", "hearty", "warm", "gooey", "cozy", "buttery"

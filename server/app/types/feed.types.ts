@@ -1,5 +1,9 @@
 import { DietaryData, DishInfoData, Ingredient, MediaType, NutritionData, StepData } from "./food.types";
+import { VideoStatus } from "./media.types";
 import { Avatar, BadgeLevel } from "./user.types";
+
+/** The parts of a post that can be generated with AI. */
+export type AiTag = "description" | "ingredients" | "steps" | "dietary" | "nutrition";
 
 export type FeedScopeType =
     | "dessert"
@@ -39,14 +43,18 @@ export type FeedActionCountsTypes = {
     post_star: number;
     post_share: number;
     post_view: number;
+    /** Comments and replies. */
+    post_comment: number;
 };
 
 export type SearchFeedCard = {
     post_id: number;
-
     info: DishInfoData;
+    ingredient_count: number;
+    dietary: DietaryData;
 
     action_counts?: FeedActionCountsTypes;
+    user_actions?: FeedActionType[];
 
     user_sub: string;
     profile_name: string;
@@ -54,10 +62,21 @@ export type SearchFeedCard = {
     firstName: string;
     lastName: string | null;
     tag_color?: string | null;
-    level: number; 
+    level: number;
     xp: number;
     badge: BadgeLevel;
-    category?: FeedScopeType
+    category?: FeedScopeType;
+    ai_tags?: AiTag[];
+};
+
+export type MinimumFeedCard = {
+    post_id: number;
+    info: DishInfoData;
+    dietary: DietaryData;
+    num_ingredients: number;
+    action_counts?: FeedActionCountsTypes;
+    category?: FeedScopeType;
+    ai_tags?: AiTag[];
 };
 
 export type UserActionedPostsType = {
@@ -86,6 +105,7 @@ export type FeedCard = {
     action_counts: FeedActionCountsTypes;
     tag_color?: string | null;
     category?: FeedScopeType;
+    ai_tags?: AiTag[];
 };
 
 export type FullPost = FeedCard & {
@@ -112,14 +132,9 @@ export type ReelFeedCard = {
 
     dietary: DietaryData;
     nutrition: NutritionData[];
+    ai_tags?: AiTag[];
 };
 
-export type MinimumFeedCard = {
-    post_id: number;
-    info: DishInfoData;
-    action_counts?: FeedActionCountsTypes;
-    category? : FeedScopeType
-};
 
 export type FeedProfileCard ={
     sub: string,
@@ -165,6 +180,9 @@ export type  FeedDBRow = {
     level: number;
     avatar: Avatar | null;
     scope_tags?: unknown;
+    ai_tags?: AiTag[];
+    video_status?: VideoStatus | null;
+    video_renditions?: string[] | null;
 };
 
 export type ReelDBRow = {
@@ -190,6 +208,7 @@ export type ReelDBRow = {
     xp: number;
     badge: BadgeLevel;
 
+    ai_tags?: AiTag[];
     steps: StepData[];
     dietary: DietaryData; 
     nutrition: {
@@ -205,4 +224,6 @@ export type ReelDBRow = {
         sodium_mg: number;
     };
 
+    video_status?: VideoStatus | null;
+    video_renditions?: string[] | null;
 };

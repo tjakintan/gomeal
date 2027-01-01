@@ -1,5 +1,5 @@
 import db from "@/services/db";
-import { Ingredient, IngredientInput } from "@/types/food.types";
+import { Ingredient, IngredientInput, TrendingCursor, TrendingIngredient, TrendingIngredientPage } from "@/types/food.types";
 
 type DbClient = Awaited<ReturnType<typeof db.connect>>;
 
@@ -78,7 +78,8 @@ export const _find_ingredient = async (query: string): Promise<Ingredient[]> => 
             normalized_name,
             source,
             category,
-            media_url
+            media_url,
+            price
          FROM ingredient
          WHERE
             normalized_name LIKE $1
@@ -96,6 +97,7 @@ export const _find_ingredient = async (query: string): Promise<Ingredient[]> => 
         source: row.source ?? null,
         category: row.category ?? null,
         media_url: row.media_url ?? null,
+        price: row.price != null ? Number(row.price) : null,
     }));
 };
 
@@ -130,18 +132,143 @@ export const _get_ingredients_by_id = async ({
                     name,
                     normalized_name,
                     category,
-                    media_url
+                    media_url,
+                    price
                 FROM ingredient
                 WHERE id = $1;
                 `,
                 [ingredient_id]
             );
 
-            return result.rows;
+            return result.rows.map((row: any) => ({
+                id: Number(row.id),
+                source: row.source ?? null,
+                name: row.name ?? "",
+                normalized_name: row.normalized_name ?? null,
+                category: row.category ?? null,
+                media_url: row.media_url ?? null,
+                price: row.price !== null ? Number(row.price) : null,
+            }));
         }
 
         return [];
     } finally {
         client.release();
     }
+};
+
+
+
+/**
+
+/**
+ * Returns the most frequently used ingredients across recent posts.
+ *
+ * Trending = total number of times an ingredient appears
+ * across posts within the last `days` days.
+ *
+ * Also returns the number of distinct posts containing each ingredient.
+ *
+ * Ordered by occurrence_count DESC, then id ASC.
+ *
+ * @param days   Look-back window in days. Clamped to 1-90, default 30.
+ * @param limit  Page size. Clamped to 1-50, default 10.
+ * @param cursor Last row of the previous page, or null.
+ */
+export const _get_trending_ingredients = async ({
+    days = 30,
+    limit = 10,
+    cursor = null,
+}: {
+    days?: number;
+    limit?: number;
+    cursor?: TrendingCursor | null;
+} = {}): Promise<TrendingIngredientPage> => {
+
+    const safeDays = Math.min(Math.max(Math.floor(days) || 30, 1), 90);
+    const pageSize = Math.min(Math.max(Math.floor(limit) || 10, 1), 50);
+
+    const result = await db.query(
+        `
+        SELECT
+            i.id,
+            i.name,
+            i.normalized_name,
+            i.source,
+            i.category,
+            i.media_url,
+            i.price,
+
+            COUNT(*)::int AS occurrence_count,
+            COUNT(DISTINCT p.id)::int AS post_count
+
+        FROM post p
+
+        CROSS JOIN LATERAL jsonb_array_elements(p.ingredients) AS elem
+
+        JOIN ingredient i
+            ON i.id = (elem->>'id')::bigint
+
+        WHERE
+            jsonb_typeof(p.ingredients) = 'array'
+            AND p.created_at >= NOW() - make_interval(days => $1::int)
+
+        GROUP BY
+            i.id,
+            i.name,
+            i.normalized_name,
+            i.source,
+            i.category,
+            i.media_url,
+            i.price
+
+        HAVING
+            $2::int IS NULL
+            OR COUNT(*) < $2::int
+            OR (
+                COUNT(*) = $2::int
+                AND i.id > $3::bigint
+            )
+
+        ORDER BY
+            occurrence_count DESC,
+            i.id ASC
+
+        LIMIT $4
+        `,
+        [
+            safeDays,
+            cursor?.occurrence_count ?? null,
+            cursor?.id ?? null,
+            pageSize + 1,
+        ],
+    );
+
+    const hasMore = result.rows.length > pageSize;
+    const pageRows = result.rows.slice(0, pageSize);
+
+    const ingredients: TrendingIngredient[] = pageRows.map((row: any) => ({
+        id: Number(row.id),
+        name: row.name ?? "",
+        normalized_name: row.normalized_name ?? null,
+        source: row.source ?? null,
+        category: row.category ?? null,
+        media_url: row.media_url ?? null,
+        price: row.price != null ? Number(row.price) : null,
+        occurrence_count: row.occurrence_count,
+        post_count: row.post_count,
+    }));
+
+    const last = ingredients[ingredients.length - 1];
+
+    return {
+        ingredients,
+        hasMore,
+        nextCursor: hasMore && last
+            ? {
+                occurrence_count: last.occurrence_count,
+                id: last.id,
+            }
+            : null,
+    };
 };

@@ -5,6 +5,7 @@ import {
     start_direct_conversation,
     get_direct_conversation,
     get_conversation_other_user_sub,
+    get_direct_conversation_by_id,
 } from "@/routes/messages/conversation";
 import {
     DirectConversationData,
@@ -82,30 +83,21 @@ export const getDirectMessagesFromConversationId = async (
     pagination: MessagePagination = DEFAULT_PAGINATION,
 ): Promise<DirectConversationData | void> => {
     try {
-        const receiver_sub = await get_conversation_other_user_sub(
+        const result = await get_direct_conversation_by_id(
             conversation_id,
             sender_sub,
         );
 
-        if (!receiver_sub) {
-            throw new Error("conversation_not_found");
-        }
+        if (!result) throw new Error("conversation_not_found");
 
-        const result = await get_direct_conversation(
-            sender_sub,
-            receiver_sub,
-        );
+        const { conversation, other_user, receiver_sub } = result;
 
-        if (!result || Number(result.conversation.id) !== Number(conversation_id)) {
-            throw new Error("conversation_not_found");
-        }
-
-        const { conversation, other_user } = result;
-
+        // Access was fully verified above, so skip the re-check.
         const messagePage = await get_messages(
             conversation.id,
             sender_sub,
             pagination,
+            { skipAccessCheck: true },
         );
 
         return {

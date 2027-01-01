@@ -32,39 +32,58 @@ auth_router.get('/findUser/:email', async (req, res) => {
     return res.status(200).json({ exists: true, sub: user.sub, firstName: user.firstName, lastName: user.lastName });
 });
 
-auth_router.post('/send-code/', otpLimit, async (req, res) => {
 
+auth_router.post('/send-code/', otpLimit, async (req, res) => {
     const { email } = req.body;
 
-    if (!email) {
-        return res.status(400).json({ error: 'request_failed_missing_body' });
+    if (!email || typeof email !== 'string') {
+        return res.status(400).json({
+            error: 'request_failed_missing_body',
+        });
     }
 
-    // review bypass
-    if (email.toLowerCase() === "review@gomeal.org") {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // Review bypass
+    if (normalizedEmail === 'review@gomeal.org') {
         return res.status(200).json({
             sent: true,
-            session_id: "review-session"
+            session_id: 'review-session',
         });
     }
 
     try {
-        const { code, session_id } = await createOTP(email);
+        const { code, session_id } = await createOTP(normalizedEmail);
 
-        await sendConfirmationEmail(email, code);
+        await sendConfirmationEmail(normalizedEmail, code);
 
-        return res.status(200).json({ sent: true, session_id });
+        return res.status(200).json({
+            sent: true,
+            session_id,
+        });
 
-    } catch (err: any) {
+    } catch (err: unknown) {
+        const error = err instanceof Error ? err : new Error(String(err));
 
-        if (err.message === "cool_down_active"){
-            return res.status(429).json({error: "cool_down_active_retry"})
+        // Log the actual backend failure
+        console.error('[AUTH] Send confirmation email failed:', {
+            message: error.message,
+            stack: error.stack,
+            email: normalizedEmail,
+        });
+
+        if (error.message === 'cool_down_active') {
+            return res.status(429).json({
+                error: 'cool_down_active_retry',
+            });
         }
 
-        return res.status(500).json({ error: 'failed_to_send_email' });
-
+        return res.status(500).json({
+            error: 'failed_to_send_email',
+        });
     }
 });
+
 
 auth_router.post('/verify-code', otpLimit, async (req, res) => {
 

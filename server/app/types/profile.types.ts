@@ -1,6 +1,35 @@
 import { Avatar, BadgeLevel } from "@/types/user.types";
 import { UserActionedPostsType } from "@/types/feed.types";
 
+export type UserCursor = {
+    sub: string;
+};
+
+export type UserPagination = {
+    cursor: UserCursor | null;
+    limit: number;
+};
+
+export type UserPage = {
+    users: UltraMinimumProfile[];
+    hasMore: boolean;
+    nextCursor: UserCursor | null;
+};
+
+export type LeaderboardEntry = {
+    sub: string;
+    rank: number;
+    avatar: Avatar;
+    first_name: string;
+    last_name: string;
+    profile_name: string;
+    xp: number;
+    level: number;
+    badge: BadgeLevel;
+    bread: number;
+    tag_color?: string | null;
+};
+
 export type Profile = {
     sub: string;
     email: string;
@@ -89,4 +118,17 @@ export type ProfileResponse = {
     global_rank?: number;
 };
 
+export type ProfilePreviewPost = {
+    post_id: number;
+    media_type: string;
+    thumbnail_url: string | null;
+};
 
+export type ProfilePreview = {
+    sub: string;
+    profile_name: string;
+    firstName: string;
+    lastName: string;
+    profile_img_url: string | null;
+    posts: ProfilePreviewPost[];
+};

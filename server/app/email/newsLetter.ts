@@ -1,12 +1,13 @@
 import ses from '@/services/ses';
+import withMotto from './motto';
 import fs from 'fs';
 import path from 'path';
 import { SendEmailCommand } from '@aws-sdk/client-ses';
 
-const newsletter_html = fs.readFileSync(
+const newsletter_html = withMotto(fs.readFileSync(
     path.join(__dirname, '../html/newsLetter.html'),
     'utf-8'
-);
+));
 
 const sendNewsletterEmail = async (toEmail: string, name?: string) => {
     const html = newsletter_html

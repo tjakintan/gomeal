@@ -7,12 +7,19 @@ import {
     MediaUploadType,
 } from "@/types/media.types";
 
-import s3 from "@/services/s3";
+import s3, {
+    s3Key,
+    PresignResult,
+} from "@/services/s3";
 
-export interface UploadMediaResult {
-    presignedUrl: string;
-    s3Url: string;
+import { randomUUID } from "crypto";
+
+
+export interface UploadMediaResult
+    extends PresignResult {
+    videoId?: string;
 }
+
 
 export const uploadMedia = async (
     user_sub: string,
@@ -55,6 +62,25 @@ export const uploadMedia = async (
 
     const contentType =
         CONTENT_TYPES[mediaType];
+
+
+    // {sub}/posts/videos/{videoId}/original.mp4
+    if (uploadType === "post_video") {
+
+        const videoId =
+            randomUUID();
+
+        const result = await s3Key(
+            `${s3Folder}/${videoId}/original.mp4`,
+            contentType
+        );
+
+        return {
+            ...result,
+            videoId,
+        };
+    }
+
 
     return s3(
         s3Folder,

@@ -14,7 +14,8 @@ import {
     get_message_group_image_urls,
     insert_message,
     insert_messages_transactionally,
-    mark_message_read
+    mark_message_read,
+    search_messages
 } from "./messages";
 import {
     push_alert_user_device
@@ -52,6 +53,7 @@ export function message_sockets(io: Server) {
                 receiver_sub,
                 cursor = null,
                 limit = 30,
+                anchor_id = null
             } = data ?? {};
 
             if (
@@ -61,6 +63,10 @@ export function message_sockets(io: Server) {
                 return callback?.({
                     error: "request_failed_missing_body",
                 });
+            }
+
+            if (anchor_id !== null && (!Number.isSafeInteger(Number(anchor_id)) || Number(anchor_id) <= 0)) {
+                return callback?.({ error: "invalid_anchor" });
             }
 
             const pageLimit = Number(limit);
@@ -92,9 +98,11 @@ export function message_sockets(io: Server) {
             }
 
             try {
+
                 const pagination = {
                     cursor,
                     limit: pageLimit,
+                    anchor_id: anchor_id !== null ? Number(anchor_id) : null,
                 };
 
                 const convo = post_id
@@ -797,6 +805,22 @@ export function message_sockets(io: Server) {
                     err,
                 });
                 callback?.({ error: "failed_to_delete_conversation" });
+            }
+        });
+
+        socket.on("search-messages", async (data, callback) => {
+            const query = typeof data?.query === "string" ? data.query : "";
+
+            if (!user_sub || query.trim().length < 3 || query.length > 100) {
+                return callback?.({ results: [] });
+            }
+
+            try {
+                const results = await search_messages(user_sub, query);
+                callback?.({ results });
+            } catch (err) {
+                console.error("[socket:search-messages]_failed", { user_sub, err });
+                callback?.({ error: "failed_to_search_messages" });
             }
         });
 

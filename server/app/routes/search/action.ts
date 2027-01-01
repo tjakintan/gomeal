@@ -3,6 +3,8 @@ import { SearchFeedCard } from "@/types/feed.types";
 import { MinimumProfile } from "@/types/profile.types";
 import { blockedFilter } from "../user/block";
 import { pickScope } from "../feed/scope";
+import { getFeedActionCountsBatch, getFeedUserActionsBatch } from "../feed/actions";
+import { APPROVED_POST_FILTER } from "../internal/moderation";
 
 export const get_search_post = async (
     query: string,
@@ -19,9 +21,19 @@ export const get_search_post = async (
                 p.dish_name,
                 p.description AS dish_description,
                 p.difficulty AS dish_difficulty,
+                p.ai_tags,
                 p.image_url,
                 p.media_type,
                 p.user_sub,
+                p.dietary,
+
+                COALESCE(jsonb_array_length(
+                    CASE
+                        WHEN jsonb_typeof(p.ingredients) = 'array'
+                        THEN p.ingredients
+                        ELSE '[]'::jsonb
+                    END
+                ), 0)::int AS ingredient_count,
 
                 u.profile_name,
                 u.avatar,
@@ -44,6 +56,7 @@ export const get_search_post = async (
             WHERE p.status = 'active'
                 AND u.status = 'active'
                 ${blockedFilter("$3", "p.user_sub")}
+                ${APPROVED_POST_FILTER}
                 AND (
                     p.dish_name ILIKE '%' || $1 || '%' OR
                     p.description ILIKE '%' || $1 || '%'
@@ -54,6 +67,13 @@ export const get_search_post = async (
             `,
             [query, limit, requester_sub]
         );
+
+        const ids = result.rows.map((r: any) => Number(r.post_id));
+
+        const [countsMap, actionsMap] = await Promise.all([
+            getFeedActionCountsBatch(ids),
+            getFeedUserActionsBatch(ids, requester_sub),
+        ]);
 
         return result.rows.map((row: any): SearchFeedCard => ({
             post_id: row.post_id,
@@ -67,6 +87,12 @@ export const get_search_post = async (
                 dish_difficulty: row.dish_difficulty ?? "",
             },
 
+            ingredient_count: row.ingredient_count,
+            dietary: row.dietary,
+
+            action_counts: countsMap[row.post_id],
+            user_actions: actionsMap[row.post_id] ?? [],
+
             user_sub: row.user_sub,
             profile_name: row.profile_name,
             avatar: row.avatar,
@@ -77,6 +103,7 @@ export const get_search_post = async (
             xp: row.xp,
             badge: row.badge,
             category: pickScope(row.scope_tags),
+            ai_tags: row.ai_tags ?? [],
         }));
 
     } catch (err) {
@@ -150,8 +177,18 @@ export const get_search_posts_by_ids = async (
                 p.dish_name,
                 p.description AS dish_description,
                 p.difficulty AS dish_difficulty,
+                p.ai_tags,
                 p.image_url,
                 p.media_type,
+                p.dietary,
+
+                COALESCE(jsonb_array_length(
+                    CASE
+                        WHEN jsonb_typeof(p.ingredients) = 'array'
+                        THEN p.ingredients
+                        ELSE '[]'::jsonb
+                    END
+                ), 0)::int AS ingredient_count,
 
                 p.user_sub,
                 u.profile_name,
@@ -176,9 +213,17 @@ export const get_search_posts_by_ids = async (
                 AND u.status = 'active'
                 AND p.id = ANY($1::int[])
                 ${blockedFilter("$2", "p.user_sub")}
+                ${APPROVED_POST_FILTER}
             `,
             [post_ids, requester_sub]
         );
+
+        const foundIds = result.rows.map((r: any) => Number(r.post_id));
+
+        const [countsMap, actionsMap] = await Promise.all([
+            getFeedActionCountsBatch(foundIds),
+            getFeedUserActionsBatch(foundIds, requester_sub),
+        ]);
 
         const rowsById = new Map(
             result.rows.map((row: any) => [
@@ -195,6 +240,12 @@ export const get_search_posts_by_ids = async (
                         dish_difficulty: row.dish_difficulty ?? "",
                     },
 
+                    ingredient_count: row.ingredient_count,
+                    dietary: row.dietary,
+
+                    action_counts: countsMap[row.post_id],
+                    user_actions: actionsMap[row.post_id] ?? [],
+
                     user_sub: row.user_sub,
                     profile_name: row.profile_name,
                     avatar: row.avatar,
@@ -205,6 +256,7 @@ export const get_search_posts_by_ids = async (
                     xp: row.xp,
                     badge: row.badge,
                     category: pickScope(row.scope_tags),
+                    ai_tags: row.ai_tags ?? [],
                 } as SearchFeedCard,
             ])
         );

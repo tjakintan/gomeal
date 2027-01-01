@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+        body {
+            font-family: 'Inter', Arial, sans-serif;
+        }
+
+        .preheader {
+            display: none;
+            max-height: 0;
+            overflow: hidden;
+            opacity: 0;
+            color: transparent;
+        }
+        .wrapper {
+            max-width: 520px;
+            margin: 40px auto;
+            background: #fff;
+            border-radius: 20px;
+            overflow: hidden;
+            box-shadow: 0 2px 12px rgba(0,0,0,0.07);
+        }
+        .header {
+            background: #fff;
+            padding: 32px 24px;
+            text-align: center;
+        }
+        .header p {
+            color: #666;
+            font-size: 14px;
+            margin: 6px 0 0;
+        }
+        .body {
+            padding: 32px 24px;
+            color: #111;
+            text-align: center;
+        }
+        .body h2 {
+            font-size: 22px;
+            margin: 0 0 12px;
+        }
+        .body p {
+            font-size: 15px;
+            line-height: 1.7;
+            color: #444;
+            margin: 0 0 16px;
+        }
+        .body p a {
+            color: #38bdf8;
+            text-decoration: none;
+        }
+        .btn {
+            display: inline-block;
+            background: #38bdf8;
+            color: #fff;
+            padding: 14px 28px;
+            text-decoration: none;
+            border-radius: 50px;
+            font-weight: 600;
+            font-size: 15px;
+            margin: 8px 0 24px;
+        }
+        .footer {
+            border-top: 1px solid #eee;
+            padding: 16px 24px;
+            font-size: 12px;
+            color: #aaa;
+            text-align: center;
+        }
+        .footer p {
+            margin: 0 0 10px;
+        }
+        .footer a {
+            color: #38bdf8;
+            text-decoration: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="wrapper">
+        <div class="header">
+            <img
+                src="https://gomeal.org/logo/gomeal-wordmark.png"
+                width="180"
+                alt="GoMeal"
+                style="display:block;margin:0 auto;border:0;outline:none;text-decoration:none;"
+            />
+            <p>{{motto}}</p>
+        </div>
+        <div class="body">
+            <h2>Your {{what}} was removed</h2>
+            <p>Your {{what}} was removed because it violates our policy. Please review our <a href="https://gomeal.org/privacy">policy</a> and terms of use.</p>
+            <p><strong>Reason:</strong> {{reason}}</p>
+            <p>If you believe this was wrong, contact <a href="mailto:{{support}}">{{support}}</a> as soon as possible.</p>
+            <p><strong>Please note that uploading things that violate our policy will result in termination of your account.</strong></p>
+            <a class="btn" href="{{link}}">View in GoMeal</a>
+        </div>
+        <div class="footer">
+            <p>If the app is installed, the link above will open it automatically.</p>
+            <p>
+                &copy; 2026 GoMeal. All rights reserved.<br />
+                <a href="https://gomeal.org">Visit our website</a>
+            </p>
+        </div>
+    </div>
+</body>
+</html>

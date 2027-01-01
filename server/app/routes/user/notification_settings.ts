@@ -7,7 +7,10 @@ const SETTINGS_COLUMNS = `
     stars,
     messages,
     cook,
+    comments,
+    replies,
     cooking_reminder_time,
+    meal_plan_reminder_hours,
     timezone
 `;
 
@@ -16,7 +19,10 @@ const mapSettings = (row: any): NotificationSettings => ({
     stars: row.stars,
     messages: row.messages,
     cook: row.cook,
+    comments: row.comments,
+    replies: row.replies,
     cookingReminderTime: row.cooking_reminder_time,
+    mealPlanReminderHours: row.meal_plan_reminder_hours,
     timezone: row.timezone,
 });
 
@@ -49,17 +55,21 @@ export const update_notification_settings = async (
 
     const result = await runner.query(
         `INSERT INTO notification_settings (
-            user_sub, likes, stars, messages, cook, cooking_reminder_time, timezone
+            user_sub, likes, stars, messages, cook, cooking_reminder_time, timezone,
+            meal_plan_reminder_hours, comments, replies
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         ON CONFLICT (user_sub)
         DO UPDATE SET
             likes = EXCLUDED.likes,
             stars = EXCLUDED.stars,
             messages = EXCLUDED.messages,
             cook = EXCLUDED.cook,
+            comments = EXCLUDED.comments,
+            replies = EXCLUDED.replies,
             cooking_reminder_time = EXCLUDED.cooking_reminder_time,
             timezone = EXCLUDED.timezone,
+            meal_plan_reminder_hours = EXCLUDED.meal_plan_reminder_hours,
             updated_at = NOW()
         RETURNING ${SETTINGS_COLUMNS}`,
         [
@@ -70,6 +80,9 @@ export const update_notification_settings = async (
             next.cook,
             next.cookingReminderTime,
             next.timezone,
+            next.mealPlanReminderHours,
+            next.comments,
+            next.replies,
         ]
     );
 
@@ -85,6 +98,7 @@ export const can_send_notification = async (
 
     switch (action_type) {
         case "like":
+        case "comment_like":
             return settings.likes;
 
         case "message":
@@ -95,9 +109,12 @@ export const can_send_notification = async (
 
         case "star":
             return settings.stars;
-            
-        case "post":
-            return true;
+
+        case "comment":
+            return settings.comments;
+
+        case "reply":
+            return settings.replies;
 
         default:
             return true;

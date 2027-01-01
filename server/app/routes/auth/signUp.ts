@@ -1,5 +1,6 @@
 import db from "@/services/db";
 import { User, Avatar } from "@/types/user.types";
+import { requestAvatarImage } from "../user/avatar";
 
 type SignUpUserParams = {
   firstName: string;
@@ -79,7 +80,10 @@ const insertUser = async ({
 
     await client.query("COMMIT");
 
+    void requestAvatarImage(sub);
+
     return { sub };
+
   } catch (err: any) {
     await client.query("ROLLBACK");
     console.error("Sign up error:", err.detail ?? err.message);

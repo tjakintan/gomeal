@@ -2,6 +2,52 @@ import db from "@/services/db";
 import { is_user_blocked } from "../user/block";
 import { get_minimal_profile } from "../user/getProfile";
 
+export const get_direct_conversation_by_id = async (
+    conversation_id: number,
+    current_user_sub: string,
+) => {
+    const result = await db.query(
+        `
+        SELECT
+            c.id, c.type, c.created_at, c.created_by,
+            other_cp.user_sub AS other_user_sub
+        FROM conversations c
+        JOIN conversation_participants me
+          ON me.conversation_id = c.id
+         AND me.user_sub = $2
+         AND me.status != 'left'
+        JOIN conversation_participants other_cp
+          ON other_cp.conversation_id = c.id
+         AND other_cp.user_sub != $2
+         AND other_cp.status != 'left'
+        WHERE c.id = $1
+          AND c.type = 'direct'
+        LIMIT 1
+        `,
+        [conversation_id, current_user_sub],
+    );
+
+    const row = result.rows[0];
+    if (!row) return null;
+
+    if (await is_user_blocked(current_user_sub, row.other_user_sub)) {
+        throw new Error("user_blocked");
+    }
+
+    const other_user = await get_minimal_profile(row.other_user_sub);
+    if (!other_user) throw new Error("receiver_not_found");
+
+    return {
+        conversation: {
+            id: row.id,
+            type: row.type,
+            created_at: row.created_at,
+            created_by: row.created_by,
+        },
+        other_user,
+        receiver_sub: row.other_user_sub as string,
+    };
+};
 /**
  * Returns the other active participant in a direct conversation,
  * but ONLY if the requesting user is an active participant.

@@ -1,18 +1,17 @@
 import express from 'express';
-import log_user_actions from '../user/log';
 import { _find_ingredient } from '../cook/ingredient';
-import upload from './upload';
+import upload, { parseAiTags } from './upload';
 import { embedPost } from '@/services/ml';
 import {
     authenticate,
     AuthenticatedRequest,
 } from "@/middleware/authenticate";
-import { ActionWeights } from '@/types/user.types';
 import calculateNutrition from './calculateNutrition';
 import {
     uploadMedia,
 } from './upload-media';
 import { isValidDuration, MediaType, MediaUploadType, POST_MAX_RECORDING_S } from '@/types/media.types';
+import { requestModeration } from '../internal/moderation';
 
 
 const post_router = express.Router();
@@ -159,6 +158,7 @@ post_router.post('/upload', authenticate, async (req: AuthenticatedRequest, res)
         steps,
         media_type,
         media_duration,
+        ai_tags,
     } = req.body;
 
     if (
@@ -197,27 +197,21 @@ post_router.post('/upload', authenticate, async (req: AuthenticatedRequest, res)
             steps,
             nutrition,
             dietary,
-            duration
+            duration,
+            parseAiTags(ai_tags)
         );
 
         const post_id = Number(
             result[0].post_id
         );
 
-        await log_user_actions({
-            user_sub,
-            action_type: "CREATE_POST",
-            target_type: "POST",
-            target_id: post_id,
-            metadata: {
-                dish_name,
-                media_type,
-                difficulty: difficulty ?? null,
-            },
-            context: {
-                source: "post_upload",
-            },
-            action_weight: ActionWeights.CREATE_POST,
+        // The streak, the rewards and the CREATE_POST action wait for approval.
+        // See credit_approved_posts in ./credit.
+        await requestModeration({
+            type: "recipe",
+            postId: post_id,
+            userSub: user_sub,
+            snapshot: { dish_name, description, ingredients, steps, image_url, media_type },
         });
 
         await embedPost(post_id);

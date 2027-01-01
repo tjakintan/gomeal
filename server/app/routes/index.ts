@@ -5,12 +5,17 @@ import post_router from './post';
 import feed_router from './feed';
 import cook_router from './cook';
 import web_router from './web';
-import { share_router } from './feed/share';
+import user_router from './user';
+import share_router from './share';
+import internal_router from './internal';
+
 import { Server } from "socket.io";
 import { search_router } from './search';
 import { feed_sockets } from './feed/index.socket';
 import { message_sockets } from './messages/index.socket';
-import { user_router, user_sockets } from './user/index.socket';
+import { user_sockets } from './user/index.socket';
+import { cook_sockets } from './cook/index.socket';
+
 
 export const useRouter = express.Router();
 
@@ -30,16 +35,10 @@ useRouter.use('/', share_router);
 
 useRouter.use('/web', web_router);
 
-useRouter.get('/open', (req, res) => {
+useRouter.use('/internal', internal_router);
 
-    res.sendFile(
-        path.resolve(
-            process.cwd(),
-            'app',
-            'html',
-            'open.html'
-        )
-    );
+useRouter.get(['/open', '/open/notifications'], (req, res) => {
+    res.sendFile(path.resolve(process.cwd(), 'app', 'html', 'open.html'));
 });
 
 useRouter.get('/.well-known/apple-app-site-association', (req, res) => {
@@ -52,7 +51,7 @@ useRouter.get('/.well-known/apple-app-site-association', (req, res) => {
             details: [
                 {
                     appIDs: ["UGQD4SYSL4.com.gomeal.mobile"],
-                    paths: ["/share/*", "/open/*"]
+                    paths: ["/share/*", "/open", "/open/*"]
                 }
             ]
         }
@@ -81,4 +80,5 @@ export function useSocket(io: Server) {
     feed_sockets(io);
     message_sockets(io);
     user_sockets(io);
+    cook_sockets(io);
 };

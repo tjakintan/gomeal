@@ -7,11 +7,12 @@ import fs from "fs";
 import path from "path";
 import { PostNotifType, PushTokenPlatform, PushTokenRow } from "@/types/notification.types";
 import { get_unread_notification_count } from "@/routes/user/notification";
+import { get_avatar_image } from "@/routes/user/avatar";
 
 const APNS_KEY_ID = process.env.APNS_KEY_ID!;
 const APNS_TEAM_ID = process.env.APNS_TEAM_ID!;
 const APNS_BUNDLE_ID = process.env.APNS_BUNDLE_ID!;
-const APNS_HOST = process.env.DEV === "true" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+const APNS_HOST = process.env.DEV?.toLowerCase() === 'true' ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
 const APNS_KEY_PATH = path.join(process.cwd(), "app/keys/AuthKey_" + APNS_KEY_ID + ".p8");
 
 let apnsToken: { token: string; generatedAt: number } | null = null;
@@ -97,6 +98,17 @@ export const count_post_notification_actors = async (
         `SELECT COUNT(*)::int AS count FROM notifications
          WHERE receiver_sub = $1 AND action_type = $2 AND post_id = $3 AND status = 'active'`,
         [receiver_sub, type, post_id]
+    );
+    return r.rows[0]?.count ?? 1;
+};
+
+export const count_comment_like_actors = async (
+    receiver_sub: string, comment_id: number
+): Promise<number> => {
+    const r = await db.query(
+        `SELECT COUNT(*)::int AS count FROM notifications
+         WHERE receiver_sub = $1 AND liked_comment_id = $2 AND status = 'active'`,
+        [receiver_sub, comment_id]
     );
     return r.rows[0]?.count ?? 1;
 };
@@ -320,14 +332,18 @@ export async function push_alert_user_device(
     args: {
         receiver_sub: string;
         title: string;
-        body: string;           
+        body: string;
         message_type: string;
-        content: string;    
-        count: number;             
+        content: string;
+        count: number;
         image_urls: string[];
         data: Record<string, unknown>;
     }
 ) {
+    // The sender's drawn avatar, or the picture we already had if it isn't drawn yet.
+    const profile_image_url =
+        (await get_avatar_image(args.data.sender_id)) ?? args.data.profile_image_url ?? null;
+
     const sockets = await io.in(args.receiver_sub).fetchSockets();
     const activeSockets = sockets.filter((s) => s.data.appState === "active");
 
@@ -339,7 +355,7 @@ export async function push_alert_user_device(
                 message_type: args.message_type,
                 content: args.message_type === "text" ? args.content.slice(0, 80) : "",
                 count: args.count,
-                profile_image_url: args.data.profile_image_url ?? null,
+                profile_image_url,
             })
         );
         return;
@@ -351,6 +367,6 @@ export async function push_alert_user_device(
         body: args.body,
         image_url: args.image_urls[0],
         image_urls: args.image_urls,
-        data: args.data,
+        data: { ...args.data, profile_image_url },
     });
 }

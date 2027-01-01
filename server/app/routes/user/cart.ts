@@ -157,11 +157,23 @@ export const _delete_cart = async (
 
     const result = await db.query(
         `
+        WITH target AS (
+            SELECT id
+            FROM user_cart
+            WHERE id = $1
+              AND user_sub = $2
+              AND ingredient_id IS NULL
+              AND cart_id IS NULL
+            FOR UPDATE
+        ),
+        -- Take it out of meal plans first: the foreign key would only clear cart_id,
+        -- which chk_meal_plan_attachment_type refuses.
+        detached AS (
+            DELETE FROM meal_plan_attachment
+            WHERE cart_id IN (SELECT id FROM target)
+        )
         DELETE FROM user_cart
-        WHERE id = $1
-          AND user_sub = $2
-          AND ingredient_id IS NULL
-          AND cart_id IS NULL
+        WHERE id IN (SELECT id FROM target)
         RETURNING
             id AS cart_id;
         `,
@@ -475,3 +487,71 @@ export const _delete_ingredient_from_user_cart = async (
 };
 
 
+/**
+ * Renames a cart and/or takes items out of it, all or nothing.
+ * Returns the cart as it is afterwards, or null when it is not this user's.
+ */
+export const _update_cart = async (
+    cart_id: number,
+    user_sub: string,
+    changes: { name?: string; remove_ingredient_ids?: number[] }
+): Promise<Cart | null> => {
+    const client = await db.connect();
+
+    try {
+        await client.query("BEGIN");
+
+        // Also locks the cart, so that two edits cannot mix
+        const cart = await client.query(
+            `
+            SELECT id
+            FROM user_cart
+            WHERE id = $1
+              AND user_sub = $2
+              AND ingredient_id IS NULL
+              AND cart_id IS NULL
+            FOR UPDATE;
+            `,
+            [cart_id, user_sub]
+        );
+
+        if (!cart.rows[0]) {
+            await client.query("ROLLBACK");
+            return null;
+        }
+
+        if (changes.name !== undefined) {
+            await client.query(
+                `
+                UPDATE user_cart
+                SET name = $3
+                WHERE id = $1
+                  AND user_sub = $2;
+                `,
+                [cart_id, user_sub, changes.name]
+            );
+        }
+
+        if (changes.remove_ingredient_ids?.length) {
+            await client.query(
+                `
+                DELETE FROM user_cart
+                WHERE cart_id = $1
+                  AND user_sub = $2
+                  AND ingredient_id = ANY($3::bigint[]);
+                `,
+                [cart_id, user_sub, changes.remove_ingredient_ids]
+            );
+        }
+
+        await client.query("COMMIT");
+    } catch (err: any) {
+        await client.query("ROLLBACK");
+        console.error("Update cart error:", err.detail ?? err.message);
+        throw err;
+    } finally {
+        client.release();
+    }
+
+    return _get_cart(user_sub, cart_id);
+};

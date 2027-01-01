@@ -7,21 +7,16 @@ def _mark_post_seen(user_sub: str, post_id: int, config) -> None:
     print(f"[post_mark_seen] user={user_sub} post={post_id} added={added}")
 
 
-def _mark_ranked_posts_seen(user_sub: str, ranked_ids: list[int], limit: int, config) -> None:
-    
+
+def _mark_ranked_posts_seen(
+    user_sub: str,
+    ranked_ids: list[int],
+    limit: int,
+    config,
+) -> None:
     """
-        Mark a controlled slice of served ranked posts as seen for a user.
-
-        This is used when a feed response is actually committed to the UI. It
-        prevents refreshes from repeatedly returning the same top posts, while
-        only marking a bounded number so the candidate pool does not get burned
-        too aggressively.
-
-        Args:
-            user_sub (str): The user's unique identifier.
-            ranked_ids (list[int]): Final ranked post IDs returned for the feed.
-            limit (int): Requested feed size.
-            config: Loaded neural network/ranking config.
+    Mark a controlled slice of served ranked posts as seen.
+    Only refresh the TTL when new IDs are added.
     """
 
     mark_seen_count = min(
@@ -30,11 +25,20 @@ def _mark_ranked_posts_seen(user_sub: str, ranked_ids: list[int], limit: int, co
         len(ranked_ids),
     )
 
-    if mark_seen_count > 0:
-        seen_key = f"user_seen_posts_{user_sub}"
-        added = r.sadd(seen_key, *ranked_ids[:mark_seen_count])
+    if mark_seen_count <= 0:
+        return
+
+    seen_key = f"user_seen_posts_{user_sub}"
+
+    added = r.sadd(seen_key, *ranked_ids[:mark_seen_count])
+
+    if added > 0:
         r.expire(seen_key, config.seen_post_ttl_seconds)
-        print(f"[rank_mark_seen] => requested={mark_seen_count} added={added}")
+
+    print(
+        f"[rank_mark_seen] => requested={mark_seen_count} "
+        f"added={added} ttl_refreshed={added > 0}"
+    )
 
 
 def _get_seen_post_ids(user_sub: str) -> set[int]:

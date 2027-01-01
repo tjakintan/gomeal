@@ -3,6 +3,18 @@ import { FeedActionCountsTypes, FeedActionType, MinimumFeedCard, UserActionedPos
 import log_user_actions from "../user/log";
 import { MediaType } from "@/types/food.types";
 import { pickScope } from "./scope";
+import { get_comment_count, get_comment_counts } from "./comment";
+
+
+const EMPTY_COUNTS = (): FeedActionCountsTypes => ({
+    post_love: 0,
+    post_cook: 0,
+    post_star: 0,
+    post_share: 0,
+    post_view: 0,
+    post_comment: 0,
+});
+
 
 export const get_post_user_sub = async (post_id: number): Promise<string | null> => {
 
@@ -98,21 +110,18 @@ export const getFeedActionCounts = async (
     post_id: number
 ): Promise<FeedActionCountsTypes> => {
     try {
-        const countsResult = await db.query(
-            `SELECT action_type, COUNT(*)::int AS count
-             FROM post_actions
-             WHERE post_id = $1
-             GROUP BY action_type`,
-            [post_id]
-        );
+        const [countsResult, post_comment] = await Promise.all([
+            db.query(
+                `SELECT action_type, COUNT(*)::int AS count
+                 FROM post_actions
+                 WHERE post_id = $1
+                 GROUP BY action_type`,
+                [post_id]
+            ),
+            get_comment_count(post_id),
+        ]);
 
-        const action_counts: FeedActionCountsTypes = {
-            post_love: 0,
-            post_cook: 0,
-            post_star: 0,
-            post_share: 0,
-            post_view: 0,
-        };
+        const action_counts: FeedActionCountsTypes = { ...EMPTY_COUNTS(), post_comment };
 
         countsResult.rows.forEach(
             (row: { action_type: FeedActionType; count: number }) => {
@@ -144,18 +153,24 @@ export const getFeedActionCounts = async (
 };
 
 
-const toFeedCard = (row: any, action_counts: FeedActionCountsTypes): MinimumFeedCard => ({
+const toFeedCard = (
+    row: any,
+    action_counts: FeedActionCountsTypes
+): MinimumFeedCard => ({
     post_id: row.post_id,
     info: {
-        dish_media_file: null, 
+        dish_media_file: null,
         dish_media_url: row.image_url,
         dish_media_type: row.media_type,
         dish_name: row.dish_name,
         dish_description: row.description ?? "",
         dish_difficulty: row.difficulty ?? "",
     },
+    dietary: row.dietary,
+    num_ingredients: row.num_ingredients,
     action_counts,
     category: pickScope(row.scope_tags),
+    ai_tags: row.ai_tags ?? [],
 });
 
 
@@ -170,8 +185,15 @@ export const getUserPosts = async (user_sub: string, limit = 100): Promise<UserA
     };
 
     const madeResult = await db.query(
-        `SELECT p.id AS post_id, p.dish_name, p.description, p.difficulty, p.image_url, p.media_type,
-                pe.scope_tags
+        `SELECT p.id AS post_id, p.dish_name, p.description, p.difficulty, p.ai_tags, p.image_url, p.media_type, p.dietary,
+            COALESCE(jsonb_array_length(
+                CASE
+                    WHEN jsonb_typeof(p.ingredients) = 'array'
+                    THEN p.ingredients
+                    ELSE '[]'::jsonb
+                END
+            ), 0)::int AS num_ingredients,
+            pe.scope_tags
         FROM post p
         LEFT JOIN post_embeddings pe ON pe.post_id = p.id
         WHERE p.user_sub = $1 AND p.status = 'active'
@@ -181,8 +203,16 @@ export const getUserPosts = async (user_sub: string, limit = 100): Promise<UserA
     );
 
     const actionedResult = await db.query(
-        `SELECT p.id AS post_id, p.dish_name, p.description, p.difficulty, p.image_url, p.media_type,
-                pa.action_type, pe.scope_tags
+        `SELECT p.id AS post_id, p.dish_name, p.description, p.difficulty, p.ai_tags, p.image_url, p.media_type,
+            p.dietary,
+            COALESCE(jsonb_array_length(
+                CASE
+                    WHEN jsonb_typeof(p.ingredients) = 'array'
+                    THEN p.ingredients
+                    ELSE '[]'::jsonb
+                END
+            ), 0)::int AS num_ingredients,
+            pa.action_type, pe.scope_tags
         FROM post_actions pa
         JOIN post p ON pa.post_id = p.id
         LEFT JOIN post_embeddings pe ON pe.post_id = p.id
@@ -219,6 +249,7 @@ export const getUserPosts = async (user_sub: string, limit = 100): Promise<UserA
 
     return grouped;
 };
+
 
 export const getUserActionCounts = async (user_sub: string) => {
 
@@ -311,7 +342,7 @@ export const delete_post = async (post_id: number, user_sub: string): Promise<bo
         const result = await db.query(
             `
             UPDATE post
-            SET status = 'deleted'
+            SET status = 'deleted', deleted_at = NOW()
             WHERE id = $1
               AND user_sub = $2
               AND status = 'active'
@@ -325,5 +356,93 @@ export const delete_post = async (post_id: number, user_sub: string): Promise<bo
     } catch (err) {
         console.error(err);
         throw new Error("failed_to_delete_post");
+    }
+};
+
+
+export const restore_post = async (post_id: number, user_sub: string): Promise<boolean> => {
+    try {
+        const result = await db.query(
+            `
+            UPDATE post
+            SET status = 'active', deleted_at = NULL
+            WHERE id = $1
+              AND user_sub = $2
+              AND status = 'deleted'
+              AND deleted_at > NOW() - INTERVAL '10 minutes'
+            RETURNING id
+            `,
+            [post_id, user_sub]
+        );
+
+        return (result.rowCount ?? 0) > 0;
+    } catch (err) {
+        console.error(err);
+        throw new Error("failed_to_restore_post");
+    }
+};
+
+
+export const getFeedUserActionsBatch = async (
+    post_ids: number[],
+    user_sub: string
+): Promise<Record<number, FeedActionType[]>> => {
+    if (!post_ids.length) return {};
+
+    try {
+        const result = await db.query(
+            `SELECT post_id, action_type
+             FROM post_actions
+             WHERE post_id = ANY($1::int[]) AND user_sub = $2`,
+            [post_ids, user_sub]
+        );
+
+        const map: Record<number, FeedActionType[]> = {};
+        for (const id of post_ids) map[id] = [];
+
+        for (const row of result.rows as { post_id: number; action_type: FeedActionType }[]) {
+            map[row.post_id].push(row.action_type);
+        }
+
+        return map;
+    } catch (err) {
+        console.error(err);
+        throw new Error("failed_to_get_user_actions_batch");
+    }
+};
+
+
+export const getFeedActionCountsBatch = async (
+    post_ids: number[]
+): Promise<Record<number, FeedActionCountsTypes>> => {
+    if (!post_ids.length) return {};
+
+    try {
+        const [result, comments] = await Promise.all([
+            db.query(
+                `SELECT post_id, action_type, COUNT(*)::int AS count
+                 FROM post_actions
+                 WHERE post_id = ANY($1::int[])
+                 GROUP BY post_id, action_type`,
+                [post_ids]
+            ),
+            get_comment_counts(post_ids),
+        ]);
+
+        const map: Record<number, FeedActionCountsTypes> = {};
+        for (const id of post_ids) map[id] = { ...EMPTY_COUNTS(), post_comment: comments.get(Number(id)) ?? 0 };
+
+        for (const row of result.rows as {
+            post_id: number;
+            action_type: FeedActionType;
+            count: number;
+        }[]) {
+            map[row.post_id][row.action_type] = row.count;
+        }
+
+        return map;
+    } catch (err) {
+        console.error(err);
+        throw new Error("failed_to_get_post_counts_batch");
     }
 };

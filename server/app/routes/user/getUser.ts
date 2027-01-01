@@ -1,6 +1,7 @@
 import db from "@/services/db";
 import { User, Avatar } from "@/types/user.types";
 import { generateAccessToken, generateRefreshToken } from "../../middleware/tokens/token";
+import { UltraMinimumProfile, UserPage, UserPagination } from "@/types/profile.types";
 
 const getUser = async (sub: string): Promise<{ user: User; accessToken: string; refreshToken: string; } | null> => {
     const result = await db.query(
@@ -60,6 +61,65 @@ const getUser = async (sub: string): Promise<{ user: User; accessToken: string; 
     const refreshToken = generateRefreshToken(tokenPayload);
 
     return { user: payload, accessToken, refreshToken };
+};
+
+export const getUsers = async (
+    pagination: UserPagination = {
+        cursor: null,
+        limit: 30,
+    }
+): Promise<UserPage> => {
+    const { cursor, limit } = pagination;
+
+    // Enforce a reasonable server-side page size.
+    const pageSize = Math.min(
+        Math.max(Math.floor(limit) || 30, 1),
+        100,
+    );
+
+    const result = await db.query(
+        `SELECT
+            sub,
+            first_name,
+            last_name,
+            profile_name,
+            profile_img_url,
+            avatar,
+            xp,
+            badge
+         FROM users
+         WHERE status = 'active'
+           AND ($1::text IS NULL OR sub > $1::text)
+         ORDER BY sub ASC
+         LIMIT $2`,
+        [
+            cursor?.sub ?? null,
+            pageSize + 1,
+        ],
+    );
+
+    // The extra row tells us whether another page exists.
+    const hasMore = result.rows.length > pageSize;
+    const pageRows = result.rows.slice(0, pageSize);
+
+    const users: UltraMinimumProfile[] = pageRows.map((row: any) => ({
+        sub: row.sub,
+        badge: row.badge ?? 1,
+        avatar: row.avatar ?? undefined,
+        xp: row.xp ?? 0,
+        profile_name: row.profile_name,
+        firstName: row.first_name || undefined,
+        lastName: row.last_name || undefined,
+        profile_img_url: row.profile_img_url ?? null,
+    }));
+
+    const last = users[users.length - 1];
+
+    return {
+        users,
+        hasMore,
+        nextCursor: hasMore && last ? { sub: last.sub } : null,
+    };
 };
 
 export default getUser;

@@ -2,6 +2,10 @@ export const POST_MAX_RECORDING_S = 15 * 60;
 
 export const MESSAGE_MAX_RECORDING_S = 3 * 60;
 
+export const VIDEO_ORIGINAL_RE =
+    /\/posts\/videos\/[0-9a-f-]{36}\/original\.mp4$/;
+
+
 export const isValidDuration = (v: unknown, max: number) =>
     v == null || (typeof v === "number" && Number.isFinite(v) && v > 0 && v <= max);
 
@@ -17,6 +21,8 @@ export const MEDIA_UPLOAD_TYPES = [
     "message_gif",
     "message_voice",
     "message_file",
+
+    "bug_report_image",
 ] as const;
 
 export type MediaUploadType =
@@ -60,6 +66,9 @@ export const MEDIA_FOLDERS: Record<
 
     message_file:
         "messages/files",
+
+       bug_report_image:
+        "bug_reports/images",
 };
 
 
@@ -84,6 +93,8 @@ export const MEDIA_TYPES: Record<
     message_voice: "audio",
 
     message_file: "file",
+
+    bug_report_image: "image",
 };
 
 
@@ -123,7 +134,7 @@ export const CONTENT_TYPES: Record<
     image: "image/jpeg",
     video: "video/mp4",
     audio: "audio/m4a",
-    file: "application/pdf",
+    file: "application/pdf", 
 };
 
 
@@ -137,4 +148,12 @@ export const isMediaUploadType = (
             value as MediaUploadType
         )
     );
+};
+
+export type VideoStatus = "processing" | "ready" | "failed";
+
+export type Video = {
+    status: VideoStatus;
+    renditions: { quality: string; url: string }[]; 
+    poster_url: string | null;
 };

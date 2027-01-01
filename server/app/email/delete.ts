@@ -1,13 +1,14 @@
 import ses from "@/services/ses";
+import withMotto from "./motto";
 import fs from "fs";
 import path from "path";
 
 import { SendEmailCommand } from "@aws-sdk/client-ses";
 
-const delete_html = fs.readFileSync(
+const delete_html = withMotto(fs.readFileSync(
     path.join(__dirname, "../html/delete.html"),
     "utf-8"
-);
+));
 
 const sendDeleteAccountEmail = async (
     toEmail: string

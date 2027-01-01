@@ -2,8 +2,11 @@ import db from "@/services/db";
 import { ReelFeedCard, FeedActionCountsTypes, ReelDBRow } from "@/types/feed.types";
 import { DishInfoData, NutritionData, StepData } from "@/types/food.types";
 import { getFeedActionCounts, getFeedUserAction } from "./actions";
+import { get_comment_counts } from "./comment";
 import { BLOCKED_USER_FILTER } from "../user/block";
 import { parseNutrition } from "@/utils/food";
+import { buildVideoAsset } from "@/utils/video";
+import { APPROVED_POST_FILTER } from "../internal/moderation";
 
 export const fetch_reel_post = async (limit: number, user_sub: string): Promise<ReelFeedCard[]> => {
     
@@ -16,6 +19,7 @@ export const fetch_reel_post = async (limit: number, user_sub: string): Promise<
                 p.dish_name,
                 p.description,
                 p.difficulty,
+                p.ai_tags,
                 p.image_url,
                 p.media_type,
                 p.media_duration,
@@ -28,11 +32,17 @@ export const fetch_reel_post = async (limit: number, user_sub: string): Promise<
                 u.level,
                 u.xp,
                 u.badge,
-                u.avatar
+                u.avatar,
+
+                va.status AS video_status,
+                va.renditions AS video_renditions
+
             FROM post p
             JOIN users u ON p.user_sub = u.sub
+            LEFT JOIN video va ON va.video_id = p.video_id
             WHERE p.status = 'active'
             ${BLOCKED_USER_FILTER}
+            ${APPROVED_POST_FILTER}
             ORDER BY p.created_at DESC
             LIMIT $1`,
             [limit, user_sub]
@@ -60,12 +70,18 @@ export const fetch_reel_post = async (limit: number, user_sub: string): Promise<
                     dietary: row.dietary,
                     nutrition: [parseNutrition(row.nutrition)],
                     steps: row.steps as StepData[],
+                    ai_tags: row.ai_tags ?? [],
                     info: {
                         dish_media_file: null,
                         dish_media_url: row.image_url,
                         dish_name: row.dish_name,
                         dish_media_type: row.media_type,
                         dish_media_duration: row.media_duration ?? null,
+                        dish_video: buildVideoAsset(
+                            row.image_url,
+                            row.video_status,
+                            row.video_renditions
+                        ),
                         dish_description: row.description,
                         dish_difficulty: row.difficulty as "Easy" | "Medium" | "Hard" | "",
                     } as DishInfoData,
@@ -100,6 +116,7 @@ export const fetch_reel_posts_by_ids = async (
             p.dish_name,
             p.description,
             p.difficulty,
+            p.ai_tags,
             p.image_url,
             p.media_type,
             p.media_duration,
@@ -124,10 +141,14 @@ export const fetch_reel_posts_by_ids = async (
                 JSONB_AGG(DISTINCT fa2.action_type)
                     FILTER (WHERE fa2.action_type IS NOT NULL),
                 '[]'::jsonb
-            ) AS user_actions
+            ) AS user_actions,
+
+            va.status AS video_status,
+            va.renditions AS video_renditions
 
         FROM post p
         JOIN users u ON p.user_sub = u.sub
+        LEFT JOIN video va ON va.video_id = p.video_id
         LEFT JOIN post_actions fa
             ON fa.post_id = p.id
         LEFT JOIN post_actions fa2
@@ -136,12 +157,14 @@ export const fetch_reel_posts_by_ids = async (
         WHERE p.id = ANY($1)
             AND p.status = 'active'
             ${BLOCKED_USER_FILTER}
-        GROUP BY p.id, u.sub`,
+            ${APPROVED_POST_FILTER}
+        GROUP BY p.id, u.sub, va.video_id`,
         [post_ids, user_sub]
     );
 
     const rows = result.rows as ReelDBRow[];
     const rowMap = new Map(rows.map((r) => [r.id, r]));
+    const comments = await get_comment_counts(rows.map((r) => Number(r.id)));
     
 
     return post_ids
@@ -161,12 +184,18 @@ export const fetch_reel_posts_by_ids = async (
                 dietary: row.dietary,
                 nutrition: [parseNutrition(row.nutrition)],
                 steps: row.steps as StepData[],
+                ai_tags: row.ai_tags ?? [],
                 info: {
                     dish_media_file: null,
                     dish_media_url: row.image_url,
                     dish_name: row.dish_name,
                     dish_media_type: row.media_type,
                     dish_media_duration: row.media_duration ?? null,
+                    dish_video: buildVideoAsset(
+                        row.image_url,
+                        row.video_status,
+                        row.video_renditions
+                    ),
                     dish_description: row.description,
                     dish_difficulty: row.difficulty,
                 } as DishInfoData,
@@ -176,6 +205,7 @@ export const fetch_reel_posts_by_ids = async (
                     post_cook: row.post_cook,
                     post_share: row.post_share,
                     post_view: row.post_view,
+                    post_comment: comments.get(Number(row.id)) ?? 0,
                 } as FeedActionCountsTypes,
                 user_actions: row.user_actions ?? [],
             } as ReelFeedCard;

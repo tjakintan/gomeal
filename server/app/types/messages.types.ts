@@ -1,6 +1,6 @@
 import { MessageStatus, NotificationActionType } from "./notification.types";
 
-import { UltraMinimumProfile } from "./profile.types";
+import { MinimumProfile, UltraMinimumProfile } from "./profile.types";
 
 export type ConversationType =
     | "direct"
@@ -29,6 +29,7 @@ export type MessagePage = {
 export type MessagePagination = {
     cursor: MessageCursor | null;
     limit: number;
+    anchor_id?: number | null;
 };
 
 export interface Conversation {
@@ -62,7 +63,7 @@ export interface InboxConversation {
 
     conversation: DirectConversation;
 
-    other_user: UltraMinimumProfile;
+    other_user: MinimumProfile;
 
     last_message?: Message;
 
@@ -150,4 +151,25 @@ export interface DirectConversationData {
     hasMore: boolean;
 
     nextCursor: MessageCursor | null;
+};
+
+export type MessageSearchRow = {
+    message_id: number;
+    conversation_id: number;
+    sender_sub: string;
+    content: string;
+    message_type: MessageType;
+    sent_at: Date;
+    other_user_sub: string;
+    profile_name: string;
+    first_name: string;
+    last_name: string;
+    profile_img_url: string | null;
+    badge: any;
+    avatar: any;
+    xp: number;
+    level: number;
+    bio: string | null;
+    tag_color: string | null;
+    favorite_food: string | null;
 };
