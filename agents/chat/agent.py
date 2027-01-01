@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from cachetools import TTLCache
 
+from agents.chat.ids import IdFilter, without_ids
 from agents.context.agent import Agent, Turn
 from agents.context.bedrock import CHAT_MODEL, bedrock_client
 from services.speech import SpeechError
@@ -48,7 +49,11 @@ How you work:
 - For anything that is about the app or this user, call a tool. "Your tools" below says which one.
   Only state posts, people, prices, credits and ranks that a tool returned. Never invent one.
 - The app shows what a tool found as a card under your reply. Do not repeat the card: say the one
-  or two things that answer the question. Do not write ids.
+  or two things that answer the question.
+- Never write the id of a post or anything else. Ids are only for your tools. When two dishes have
+  the same name, tell them apart by what is in them or by their cook.
+- When the user has to choose a dish, ask which one. The app lets them tap it, so do not explain how
+  to choose. A note below says so when they tapped one.
 - With a photo or video, say what food you see, then answer. You see a few still frames of a video
   and no sound. If it shows no food, groceries or kitchen, say you can only help with food. Never
   identify or describe the people in it.
@@ -188,7 +193,7 @@ class ChatAgent:
         turn = Turn(sub, emit, frames=frames, post_id=post["id"] if post else None,
                     allergies=[m["value"] for m in memory if m["kind"] == "allergy"])
         history = self.store.history(conversation_id, HISTORY)
-        notes = [*self._agent_notes(sub), *self._notes(history, conversation["summary"], post)]
+        notes = [*self._agent_notes(sub), *self._notes(history, conversation["summary"], post, tapped=bool(post_id))]
         if personality:
             notes.append(PERSONALITIES[personality])
         system = "\n\n".join([SYSTEM, self.guide, *notes,
@@ -383,6 +388,8 @@ class ChatAgent:
         """The messages of a conversation, with links to the media in it."""
         messages = self.store.open_history(sub, conversation_id)
         for message in messages or []:
+            if message.get("role") == "assistant":      # older replies were saved with them
+                message["content"] = without_ids(message["content"])
             key = message.pop("media_key", None)
             if key and self._files:
                 message["media_url"] = self._files.url(key)
@@ -426,7 +433,8 @@ class ChatAgent:
         return notes
 
     @staticmethod
-    def _notes(history: list[dict], summary: str | None, post: dict | None) -> list[str]:
+    def _notes(history: list[dict], summary: str | None, post: dict | None,
+               tapped: bool = False) -> list[str]:
         """What the model cannot see in the text of the conversation."""
         said = sum(row["role"] == "user" for row in history)
         notes = [CHATTING if said <= SMALL_TALK and not summary else STEERING]
@@ -441,7 +449,13 @@ class ChatAgent:
         if summary:
             notes.append("Summary of the conversation before the messages below (JSON): "
                          + json.dumps(summary))
-        if post:
+        name = ((post or {}).get("dish_name") or "").strip()
+        if (tapped and name and name in history[-1]["content"]
+                and any(p["id"] == post["id"] for p in shown)):
+            notes.append("The user answered by tapping this post (JSON): " + json.dumps(post) + " It is "
+                         "the one they chose, also when another post has the same name. Go on with its "
+                         "id, and do not ask which one they mean.")
+        elif post:
             notes.append("The post the user has open, which \"this\" may mean (JSON): "
                          + json.dumps(post))
         return notes
@@ -451,6 +465,8 @@ class ChatAgent:
         """Bedrock wants user and assistant to alternate, starting with user."""
         out: list[dict] = []
         for index, row in enumerate(history):
+            if row["role"] == "assistant":      # or it writes them again
+                row = {**row, "content": without_ids(row["content"])}
             media = (row.get("metadata") or {}).get("media")
             if media and index < len(history) - 1:
                 row = {**row, "content": f"{row['content']}\n(They attached a {media} here. "
@@ -469,6 +485,13 @@ class ChatAgent:
             inferenceConfig={"maxTokens": 1500}, **options)
         parts: dict[int, dict] = {}
         stop, usage = "", {}
+        ids: dict[int, IdFilter] = {}   # of the text blocks
+
+        def write(index: int, text: str) -> None:
+            if text:
+                parts.setdefault(index, {"text": ""})["text"] += text
+                emit("chat_token", {"text": text})
+
         for event in response["stream"]:
             if "contentBlockStart" in event:
                 start = event["contentBlockStart"]
@@ -479,14 +502,19 @@ class ChatAgent:
                 index = event["contentBlockDelta"]["contentBlockIndex"]
                 delta = event["contentBlockDelta"]["delta"]
                 if "text" in delta:
-                    parts.setdefault(index, {"text": ""})["text"] += delta["text"]
-                    emit("chat_token", {"text": delta["text"]})
+                    write(index, ids.setdefault(index, IdFilter()).add(delta["text"]))
                 elif "toolUse" in delta:
                     parts[index]["toolUse"]["input"] += delta["toolUse"].get("input", "")
+            elif "contentBlockStop" in event:
+                index = event["contentBlockStop"]["contentBlockIndex"]
+                if index in ids:
+                    write(index, ids[index].finish())
             elif "messageStop" in event:
                 stop = event["messageStop"]["stopReason"]
             elif "metadata" in event:
                 usage = event["metadata"].get("usage", {})
+        for index, held in ids.items():
+            write(index, held.finish())
         blocks = []
         for _, part in sorted(parts.items()):
             if "toolUse" in part:

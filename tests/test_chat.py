@@ -34,6 +34,7 @@ from agents.cart.agent import CartAgent, line_price
 from agents.cart.store import CartStore
 from agents.chat.agent import (
     CHATTING, DAILY_LIMIT, HISTORY, KEEP, MAX_ROUNDS, MAX_TEXT, STEERING, SUMMARIZE_AT, SYSTEM)
+from agents.chat.ids import IdFilter, without_ids
 from agents.context.allergens import matches, resolve
 from agents.credit.agent import CreditAgent
 from agents.help.agent import HelpAgent
@@ -279,6 +280,32 @@ def jpeg(size=(1600, 900)):
     buffer = io.BytesIO()
     Image.new("RGB", size, "red").save(buffer, "JPEG")
     return buffer.getvalue()
+
+
+class IdTests(unittest.TestCase):
+    def test_ids_are_taken_out_however_the_text_arrives(self):
+        for text, expected in (
+                ("Pizza \U0001f355 (id 49388), a classic", "Pizza \U0001f355, a classic"),
+                ("Two: A (ID: 1) and B [post_id 2].", "Two: A and B."),
+                ("Both (ids 1, 2 and 3) fit (#4)", "Both fit"),
+                ("See [Jollof](post:12) (about 10 minutes)", "See [Jollof](post:12) (about 10 minutes)"),
+                ("Bake (ideally 20 min) at 200 (i", "Bake (ideally 20 min) at 200 (i")):
+            self.assertEqual(without_ids(text), expected)
+            for size in (1, 3, 7, 100):
+                held = IdFilter()
+                out = "".join(held.add(text[i:i + size]) for i in range(0, len(text), size))
+                self.assertEqual(out + held.finish(), expected)
+
+
+class TappedPostTests(unittest.TestCase):
+    def test_a_tapped_post_is_the_choice(self):
+        post = {"id": 2, "dish_name": "Pizza "}
+        history = [{"role": "assistant", "content": "Which?", "metadata": {"posts": [{"id": 1}, {"id": 2}]}},
+                   {"role": "user", "content": "I'll go with Pizza"}]
+        notes = lambda rows, tapped: "".join(ChatAgent._notes(rows, None, post, tapped))
+        self.assertIn("answered by tapping", notes(history, True))
+        self.assertNotIn("answered by tapping", notes(history, False))
+        self.assertIn("has open", notes(history[1:], True))     # it was never shown, so only open
 
 
 # ------------------------------------------------------------------- one turn
