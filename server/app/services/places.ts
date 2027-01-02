@@ -8,12 +8,11 @@ const REGION = process.env.AWS_LOCATION_REGION || process.env.EXPO_PUBLIC_AWS_LO
 const MAX_RESULTS = 100;
 const TIMEOUT_MS = 8000;
 
-/** What counts as a restaurant when nothing else is asked for. */
+/** What counts as a restaurant when nothing else is asked for. Amazon takes 10 at most. */
 const RESTAURANTS = [
     "restaurant",
     "casual_dining",
     "fine_dining",
-    "family_restaurant",
     "fast_food",
     "bistro",
     "taqueria",
@@ -26,6 +25,7 @@ const RESTAURANTS = [
 /** With a filter, such as for bakeries or bars, these do too. */
 const FOOD_PLACES = new Set([
     ...RESTAURANTS,
+    "family_restaurant",
     "bar_or_pub",
     "cocktail_lounge",
     "beer_garden",
