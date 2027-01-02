@@ -16,7 +16,7 @@ import { blockedFilter } from "@/routes/user/block";
 import { APPROVED_POST_FILTER } from "@/routes/internal/moderation";
 import { get_user_streak, POSTED_TODAY_IN_REVIEW, STREAK_ALIVE } from "@/routes/user/streak";
 import { get_avatar_image } from "@/routes/user/avatar";
-import { get_group_title } from "@/routes/messages/group";
+import { get_group_title, muted_now } from "@/routes/messages/group";
 
 /**
  * Notifications remain active for 3 months before being expired.
@@ -521,7 +521,7 @@ export const send_push_missed_message = () => {
                      AND cp.user_sub <> m.sender_sub
                     WHERE m.is_read = false
                       AND m.status = 'active'
-                      AND NOT cp.is_muted
+                      AND NOT ${muted_now("cp")}
                       AND NOT EXISTS (
                           SELECT 1 FROM message_deletions md
                           WHERE md.message_id = m.id
@@ -655,7 +655,7 @@ export const send_push_missed_group_message = () => {
                           ${blockedFilter("cp.user_sub", "m.sender_sub")}
                     ) unseen
                     WHERE cp.status = 'accepted'
-                      AND NOT cp.is_muted
+                      AND NOT ${muted_now("cp")}
                       AND cp.missed_push_stage < 3
                       AND unseen.missed_count > 0
                 )

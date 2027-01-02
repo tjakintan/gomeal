@@ -30,12 +30,20 @@ export const KNOWN_ERRORS = new Set([
     "group_user_not_allowed",
 ]);
 
+/** How long a chat can be muted for, in hours. Without one it stays muted until they change it. */
+export const MUTE_HOURS = [1, 8, 24];
+
+/** SQL: whether this participant has the chat muted now. A timed mute ends by itself. */
+export const muted_now = (participant: string) =>
+    `(${participant}.is_muted AND (${participant}.muted_until IS NULL OR ${participant}.muted_until > NOW()))`;
+
 export type ConversationAccess = {
     type: ConversationType;
     role: "admin" | "member";
     status: "accepted" | "pending" | "left";
     joined_at: Date;
     is_muted: boolean;
+    muted_until: Date | null;
     name: string | null;
 };
 
@@ -49,7 +57,8 @@ export const get_conversation_access = async (
     client?: PoolClient,
 ): Promise<ConversationAccess | null> => {
     const result = await (client ?? db).query(
-        `SELECT c.type, c.name, cp.role, cp.status, cp.joined_at, cp.is_muted
+        `SELECT c.type, c.name, cp.role, cp.status, cp.joined_at,
+                ${muted_now("cp")} AS is_muted, cp.muted_until
          FROM conversation_participants cp
          JOIN conversations c ON c.id = cp.conversation_id
          WHERE cp.conversation_id = $1 AND cp.user_sub = $2 AND cp.status <> 'left'`,
@@ -200,6 +209,7 @@ export const get_conversation_details = async (
         conversation,
         members,
         is_muted: access.is_muted,
+        muted_until: access.muted_until,
         can_message:
             access.type === "group" || !other || await can_message_user(user_sub, other.sub),
     };
@@ -280,6 +290,7 @@ const insert_members = async (
             last_read_message_id = EXCLUDED.last_read_message_id,
             joined_at = NOW(),
             is_muted = false,
+            muted_until = NULL,
             missed_push_stage = 0
          WHERE conversation_participants.status = 'left'`,
         [conversation_id, actor_sub, subs],
@@ -478,17 +489,22 @@ export const set_nickname = async (
     if (!result.rowCount) throw new Error("conversation_not_found");
 };
 
+/** Returns when the mute ends, or null when it has no end. */
 export const set_conversation_muted = async (
     conversation_id: number,
     user_sub: string,
     is_muted: boolean,
-): Promise<void> => {
+    hours: number | null,
+): Promise<Date | null> => {
     await require_access(conversation_id, user_sub);
-    await db.query(
-        `UPDATE conversation_participants SET is_muted = $3
-         WHERE conversation_id = $1 AND user_sub = $2`,
-        [conversation_id, user_sub, is_muted],
+    const result = await db.query(
+        `UPDATE conversation_participants
+         SET is_muted = $3, muted_until = NOW() + make_interval(hours => $4::int)
+         WHERE conversation_id = $1 AND user_sub = $2
+         RETURNING muted_until`,
+        [conversation_id, user_sub, is_muted, is_muted ? hours : null],
     );
+    return result.rows[0]?.muted_until ?? null;
 };
 
 /** Who of `subs` did not mute this chat. */
@@ -498,8 +514,8 @@ export const filter_unmuted = async (
 ): Promise<string[]> => {
     if (subs.length === 0) return [];
     const result = await db.query(
-        `SELECT user_sub FROM conversation_participants
-         WHERE conversation_id = $1 AND user_sub = ANY($2::text[]) AND NOT is_muted`,
+        `SELECT cp.user_sub FROM conversation_participants cp
+         WHERE cp.conversation_id = $1 AND cp.user_sub = ANY($2::text[]) AND NOT ${muted_now("cp")}`,
         [conversation_id, subs],
     );
     return result.rows.map((row: any) => row.user_sub);

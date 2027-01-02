@@ -83,6 +83,9 @@ export interface InboxConversation {
 
     is_muted: boolean;
 
+    /** When a timed mute ends. null: until they change it. */
+    muted_until: Date | null;
+
     /** What the other person is called in this chat. Direct chats only. */
     nickname?: string | null;
 
@@ -197,6 +200,9 @@ export interface ConversationData {
 
     is_muted: boolean;
 
+    /** When a timed mute ends. null: until they change it. */
+    muted_until: Date | null;
+
     /** false when the other person does not take messages from you. */
     can_message: boolean;
 
@@ -208,7 +214,7 @@ export interface ConversationData {
 /** What the profile of a chat shows. */
 export type ConversationDetails = Pick<
     ConversationData,
-    "conversation" | "members" | "is_muted" | "can_message"
+    "conversation" | "members" | "is_muted" | "muted_until" | "can_message"
 >;
 
 export type ConversationMediaKind = "media" | "links" | "files";

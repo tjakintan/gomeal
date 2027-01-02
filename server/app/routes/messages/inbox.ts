@@ -1,5 +1,6 @@
 import db from "@/services/db";
 import { InboxConversation } from "@/types/messages.types";
+import { muted_now } from "./group";
 
 
 /**
@@ -46,7 +47,8 @@ export const get_direct_inbox = async (
             c.type,
             c.created_at,
             c.created_by,
-            me.is_muted,
+            ${muted_now("me")} AS is_muted,
+            me.muted_until,
             other_cp.nickname,
 
             u.sub AS other_user_sub,
@@ -134,6 +136,7 @@ export const get_direct_inbox = async (
             c.created_at,
             c.created_by,
             me.is_muted,
+            me.muted_until,
             other_cp.nickname,
             u.sub,
             u.profile_name,
@@ -225,6 +228,7 @@ export const get_direct_inbox = async (
                 ),
 
             is_muted: row.is_muted,
+            muted_until: row.muted_until,
 
             nickname: row.nickname,
         })
@@ -246,7 +250,8 @@ export const get_group_inbox = async (
         `
         SELECT
             c.id, c.created_at, c.created_by, c.name, c.image_url,
-            me.is_muted,
+            ${muted_now("me")} AS is_muted,
+            me.muted_until,
             to_jsonb(lm) AS last_message,
             lm.sent_at AS last_message_sent_at,
             lm.sender_name,
@@ -342,6 +347,7 @@ export const get_group_inbox = async (
             last_message: { ...last_message, sent_at: row.last_message_sent_at },
             unread_count: row.unread_count,
             is_muted: row.is_muted,
+            muted_until: row.muted_until,
             group: {
                 members: (row.members ?? []).slice(0, 3),
                 member_count: row.member_count,

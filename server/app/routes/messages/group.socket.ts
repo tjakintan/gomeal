@@ -16,6 +16,7 @@ import {
     MAX_GROUP_MEMBERS,
     MAX_GROUP_NAME,
     MAX_NICKNAME,
+    MUTE_HOURS,
     remove_group_member,
     search_conversation,
     set_conversation_muted,
@@ -207,10 +208,12 @@ export function group_sockets(io: Server) {
 
         on("mute-conversation", async (me, data) => {
             if (typeof data.is_muted !== "boolean") invalid();
+            const hours = data.hours ?? null;
+            if (hours !== null && !MUTE_HOURS.includes(hours)) invalid();
             const conversation_id = read_id(data.conversation_id);
-            await set_conversation_muted(conversation_id, me, data.is_muted);
+            const muted_until = await set_conversation_muted(conversation_id, me, data.is_muted, hours);
             io.to(me).emit("inbox-updated", { conversation_id });
-            return { success: true };
+            return { success: true, muted_until };
         });
 
         on("get-conversation-media", async (me, data) => {
