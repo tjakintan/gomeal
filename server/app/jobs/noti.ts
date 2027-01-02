@@ -120,8 +120,8 @@ export const send_push_noti_cooking_reminder = () => {
 
                 await send_push_notification_to_user_devices({
                     receiver_sub: row.user_sub,
-                    title: "Let's cook ⏰",
-                    body: "Try making something delicious today. 🍳",
+                    title: "Let's cook",
+                    body: "Try making something delicious today.",
                     data: { type: "cook_reminder" },
                 });
 
@@ -280,7 +280,7 @@ export const send_push_noti_trending = () => {
                     try {
                         await send_push_notification_to_user_devices({
                             receiver_sub,
-                            title: "🔥 This is trending",
+                            title: "This is trending",
                             body: `${post.dish_name?.trim()} is trending on GoMeal. Tap to cook it!`,
                             image_url: image_url ?? undefined,
                             data: {
@@ -431,7 +431,7 @@ export const send_push_noti_we_think_youll_like = () => {
 
                     await send_push_notification_to_user_devices({
                         receiver_sub: candidate.receiver_sub,
-                        title: "✨ We think you'll like this",
+                        title: "We think you'll like this",
                         body: `${candidate.dish_name?.trim()} might be right up your alley. Tap to check it out!`,
                         image_url: image_url ?? undefined,
                         data: {
@@ -796,7 +796,7 @@ export const send_push_noti_streak_reminder = () => {
 
                     await send_push_notification_to_user_devices({
                         receiver_sub: row.user_sub,
-                        title: `🔥 Keep your ${streak.current_streak}-day streak alive`,
+                        title: `Keep your ${streak.current_streak}-day streak alive`,
                         body: "Upload a meal to keep streak active",
                         data: {
                             type: "streak_reminder",
@@ -1002,16 +1002,16 @@ export const send_push_noti_leaderboard_progress = () => {
 
                     ...(n.kind === "top"
                         ? {
-                            title: "🌟 You're #1!",
+                            title: "You're #1!",
                             body: "You're now the top cook on GoMeal! Keep cooking to defend your spot.",
                         }
                         : n.kind === "up"
                         ? {
-                            title: "🚀 You moved up!",
+                            title: "You moved up!",
                             body: "Hey, you moved up the leaderboard! Keep cooking to reach the top.",
                         }
                         : {
-                            title: "📉 You moved down",
+                            title: "You moved down",
                             body: "You moved down the leaderboard. Keep cooking to climb back up!",
                         }),
 

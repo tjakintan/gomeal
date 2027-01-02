@@ -11,9 +11,9 @@ import { comment_error, create_comment, get_comment_count, remove_comment, set_c
 import { Comment, CreatedComment } from "@/types/comment.types";
 
 const GROUPED_ACTIONS = {
-    post_love: { type: "like", title: "Like",   emoji: "❤️", verb: "liked" },
-    post_cook: { type: "cook", title: "Cooked", emoji: "🍳", verb: "cooked" },
-    post_star: { type: "star", title: "Star",   emoji: "⭐️", verb: "starred" },
+    post_love: { type: "like", title: "Like",   verb: "liked" },
+    post_cook: { type: "cook", title: "Cooked", verb: "cooked" },
+    post_star: { type: "star", title: "Star",   verb: "starred" },
 } as const;
 
 const COMMENT_PUSH = {
@@ -95,7 +95,7 @@ const notify_comment_like = async (io: Server, comment: Comment, actor_sub: stri
 
     await send_push_notification_to_user_devices({
         receiver_sub,
-        title: "❤️ Like",
+        title: "Like",
         body: `${who} liked your comment`,
         image_url: image_url ?? undefined,
         collapse_key: `comment_like_${comment.comment_id}`,
@@ -190,7 +190,7 @@ export function feed_sockets(io: Server) {
 
                         await send_push_notification_to_user_devices({
                             receiver_sub,
-                            title: `${cfg.emoji} ${cfg.title}`,
+                            title: cfg.title,
                             body: `${who} ${cfg.verb} your recipe`,
                             image_url: image_url ?? undefined,
                             collapse_key: `${cfg.type}_${post_id}`, 

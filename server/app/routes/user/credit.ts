@@ -146,7 +146,7 @@ const announce_credit = async (
     if (!open && SEND_APPROVED_PUSH) {
         await send_push_notification_to_user_devices({
             receiver_sub: user_sub,
-            title: "✅ Your post was approved",
+            title: "Your post was approved",
             body: `${post.dish_name.trim()} is now live on GoMeal.`,
             data: {
                 type: "post_approved",

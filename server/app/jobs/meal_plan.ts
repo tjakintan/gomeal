@@ -79,7 +79,7 @@ export const send_due_meal_reminders = async (now = new Date()): Promise<void> =
 
             await send_push_notification_to_user_devices({
                 receiver_sub: row.user_sub,
-                title: `Time for ${row.meal_type} 🍽️`,
+                title: `Time for ${row.meal_type}`,
                 body: body.length > NOTE_PREVIEW_MAX ? `${body.slice(0, NOTE_PREVIEW_MAX).trimEnd()}…` : body,
                 collapse_key: `meal-plan-${row.id}`,
                 data: { type: "meal_plan_reminder", date: row.plan_date, meal_type: row.meal_type },
