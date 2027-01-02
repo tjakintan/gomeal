@@ -31,6 +31,7 @@ Common settings include:
 | `REDIS_HOST`, `REDIS_PORT` | API / ML | Redis connection; Compose service hostname is `redis` |
 | `ML_HOST`, `ML_PORT`, `HF_HOME` | API | ML service address; defaults to `ml:6969` | Model caching (optional) |
 | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | API | Token signing secrets |
+| `AWS_LOCATION_API_KEY`, `AWS_LOCATION_REGION` | API | Amazon Location key that allows `geo-places:SearchNearby`, for restaurants on the map |
 | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | API / ML | AWS SDK credentials and region |
 
 Other features may require additional variables, including model names and device settings, embedding dimensions, bucket names, OAuth client IDs, Apple push credentials, email sender, and third-party API keys. Check the relevant service under `server/app/services/`, `server/app/routes/`, or `ml/` for the exact settings it reads.

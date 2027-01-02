@@ -11,6 +11,7 @@ import internal_router from './internal';
 
 import { Server } from "socket.io";
 import { search_router } from './search';
+import restaurant_router from './restaurant';
 import { feed_sockets } from './feed/index.socket';
 import { message_sockets } from './messages/index.socket';
 import { group_sockets } from './messages/group.socket';
@@ -31,6 +32,8 @@ useRouter.use('/chef', user_router);
 useRouter.use('/search', search_router);
 
 useRouter.use('/cook', cook_router);
+
+useRouter.use('/restaurant', restaurant_router);
 
 useRouter.use('/', share_router);
 
