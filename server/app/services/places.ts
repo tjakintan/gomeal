@@ -1,7 +1,8 @@
 import { Bounds, FoundRestaurant, PlaceFilter } from "@/types/restaurant.types";
 
-const API_KEY = process.env.AWS_LOCATION_API_KEY;
-const REGION = process.env.AWS_LOCATION_REGION || "us-east-2";
+// also by the names that the app has for them
+const API_KEY = process.env.AWS_LOCATION_API_KEY || process.env.EXPO_PUBLIC_AWS_LOCATION_API_KEY;
+const REGION = process.env.AWS_LOCATION_REGION || process.env.EXPO_PUBLIC_AWS_LOCATION_REGION || "us-east-2";
 
 /** The most that Amazon gives for one search. There are no more pages after it. */
 const MAX_RESULTS = 100;
