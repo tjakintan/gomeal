@@ -142,6 +142,14 @@ export interface Reply {
 
     status: MessageStatus;
 
+    file_name?: string | null;
+
+    file_size?: number | null;
+
+    duration_ms?: number | null;
+
+    waveform?: number[] | null;
+
 };
 
 export interface Message {

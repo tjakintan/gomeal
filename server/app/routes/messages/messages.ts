@@ -114,7 +114,11 @@ export const get_messages = async (
             r.sender_sub AS reply_sender_sub,
             r.content AS reply_content,
             r.message_type AS reply_message_type,
-            r.status AS reply_status
+            r.status AS reply_status,
+            r.file_name AS reply_file_name,
+            r.file_size AS reply_file_size,
+            r.duration_ms AS reply_duration_ms,
+            r.waveform AS reply_waveform
 
          FROM messages m
 
@@ -185,6 +189,10 @@ export const get_messages = async (
                         : null,
                 message_type: row.reply_message_type,
                 status: row.reply_status,
+                file_name: row.reply_file_name,
+                file_size: row.reply_file_size,
+                duration_ms: row.reply_duration_ms,
+                waveform: row.reply_waveform,
             }
             : null,
     }));
@@ -284,9 +292,14 @@ export const insert_message = async (
     const runner = client ?? db;
     const is_group = await check_can_send(sender_sub, conversation_id);
 
+    // Sent along with the reply: the chat may not have it loaded
+    let reply_to: Message["reply_to"] = null;
+
     if (reply_to_id) {
         const check = await runner.query(
-            `SELECT 1 FROM messages
+            `SELECT id, sender_sub, message_type, status, file_name, file_size, duration_ms, waveform,
+                    CASE WHEN status = 'active' THEN content END AS content
+             FROM messages
              WHERE id = $1 AND conversation_id = $2`,
             [reply_to_id, conversation_id]
         );
@@ -294,6 +307,7 @@ export const insert_message = async (
         if (check.rowCount === 0) {
             throw new Error("invalid_reply_target");
         }
+        reply_to = check.rows[0];
     }
 
 
@@ -332,7 +346,7 @@ export const insert_message = async (
         );
     }
 
-    return result.rows[0];
+    return { ...result.rows[0], reply_to };
 };
 
 
